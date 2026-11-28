@@ -9,11 +9,23 @@ LAMBDA_FORCE  force cost in the planning objective J = removal - LAMBDA_FORCE * 
             At 95 % removal the removal curve gains about 0.05 per extra newton, so this value puts the
             optimum of J near "remove about 95 % with just enough force".
 DEPTH_RANGE commanded depths the policies and planners may choose from (m).
+
+The oracle (which knows tau) uses the single-wipe 95 % depth d95(tau) measured by scripts/check_env.py
+(d95 = 0.96, 1.23, 1.49, 1.77, 2.07, 2.35, 2.63 cm for tau = 4, 6, ..., 16 N). It is linear in tau:
+d95 = ORACLE_SLOPE * tau + ORACLE_INTERCEPT, with residuals below 0.02 cm.
 """
 TAU_RANGE = (4.0, 16.0)
 F_MAX = 22.0
 LAMBDA_FORCE = 0.05
 DEPTH_RANGE = (0.0, 0.03)
+ORACLE_SLOPE = 0.0013982      # m/N
+ORACLE_INTERCEPT = 0.003875   # m
+
+
+def oracle_depth(tau: float) -> float:
+    """Smallest depth (m) that removes about 95 % of the stain in one wipe, knowing tau."""
+    d = ORACLE_SLOPE * tau + ORACLE_INTERCEPT
+    return min(max(d, DEPTH_RANGE[0]), DEPTH_RANGE[1])
 
 
 def planning_objective(removed_fraction: float, mean_force: float) -> float:

@@ -21,6 +21,7 @@ import mujoco
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from env.dataset import save_episode  # noqa: E402
 from env.stain import removal_fraction  # noqa: E402
 from env.wipe_env import WipeConfig, WipeEnv  # noqa: E402
 
@@ -42,19 +43,6 @@ def check_hidden_robot(env: WipeEnv) -> None:
     parked = env.renderer.render().copy()
     diff = int(np.abs(hidden.astype(int) - parked.astype(int)).max())
     print(f"Hidden robot (home) vs. visible robot (parked): max pixel difference = {diff} (expected 0)")
-
-
-def save_episode(path: Path, images, infos) -> None:
-    np.savez_compressed(
-        path,
-        images=np.stack(images).astype(np.uint8),                       # (K + 1, H, W, 3)
-        depths=np.array([i["depth"] for i in infos], dtype=np.float32),  # (K,)
-        tau=np.float32(infos[0]["tau"]),
-        amounts=np.stack([infos[0]["amount_before"]] + [i["amount_after"] for i in infos]).astype(np.float16),
-        removed_fraction=np.array([i["removed_fraction"] for i in infos], dtype=np.float32),
-        mean_force=np.array([i["mean_force"] for i in infos], dtype=np.float32),
-        max_avg_force=np.array([i["max_avg_force"] for i in infos], dtype=np.float32),
-    )
 
 
 def save_plots(env, images, infos) -> None:

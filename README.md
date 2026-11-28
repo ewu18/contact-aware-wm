@@ -55,7 +55,9 @@ print(info["removed_fraction"], info["mean_force"])
 | `env/stain.py` | Stain grid (2 mm cells), random stain generator, removal rule `r = sigmoid((F_bar - tau) / w)` |
 | `env/render.py` | Overhead pinhole camera, table-to-image homography, stain overlay, robot-pixel counter |
 | `env/wipe_env.py` | `WipeEnv`: one action = one zig-zag wipe of the workspace at depth `d` |
-| `env/task.py` | Task constants: `TAU_RANGE`, `F_MAX`, `LAMBDA_FORCE`, `DEPTH_RANGE` |
+| `env/task.py` | Task constants: `TAU_RANGE`, `F_MAX`, `LAMBDA_FORCE`, `DEPTH_RANGE`, and the oracle depth `oracle_depth(tau)` |
+| `env/dataset.py` | Episode file format (`save_episode` / `load_episode`) and the data-collection depth schedules |
+| `scripts/generate_dataset.py` | Parallel dataset generation (one worker per core), resumable, with a summary and `manifest.json` |
 | `scripts/check_*.py` | One check per build step; together they form the regression test suite |
 
 ## Checks
@@ -72,6 +74,18 @@ Each script prints its checks and saves figures under `outputs/`.
 | `scripts/check_render.py` | Homography accuracy (< 0.25 px), arm out of view, stain round trip through the image |
 | `scripts/check_wipe.py` | Full wipes: coverage, removal, episode logging; `--compare-park` checks the photo shortcut |
 | `scripts/check_env.py` | Environment acceptance: removal vs. depth for tau = 4–18 N, linear tau shift, cost terms |
+
+## Generating data
+
+```powershell
+python scripts/generate_dataset.py --episodes 200 --out data/v0
+```
+
+Each episode draws `tau ~ Uniform(4, 16) N` and a random stain, then wipes 4 times with depths from one
+of three schedules: increasing (50 %: start shallow, deepen 0.2–0.8 cm per wipe), random (30 %: uniform
+over 0–3 cm), near-oracle (20 %: the oracle's 95 % depth plus noise). The default number of workers is
+the CPU count minus two. Episodes are written one `.npz` file each; rerunning the same command resumes
+an interrupted run.
 
 ## Main design choices
 
@@ -93,6 +107,7 @@ Each script prints its checks and saves figures under `outputs/`.
 ## Status
 
 - [x] Steps 1–8: simulation environment and acceptance checks
-- [ ] Data collection policy and dataset generation
+- [x] Data collection schedules and parallel dataset generation
+- [ ] Small dataset (200 episodes) and a toy (non-image) check of world model + history
 - [ ] Encoder, world model, planner; Diffusion Policy baselines (with and without history)
 - [ ] 2 x 2 comparison, reference baselines, key experiment (same image, different `tau`)
