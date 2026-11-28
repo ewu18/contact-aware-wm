@@ -1,0 +1,118 @@
+# Experiment design
+
+## Central claim
+
+1. **Main claim (memory).** Action-outcome history lets a robot infer a contact property it cannot
+   see — the cleaning threshold `tau` — and choose the right pressing depth.
+2. **Secondary claim (world model).** Given the same history, a world model with planning does better
+   (or worse) than a direct policy. We do not presuppose the answer.
+
+The proposal's main method (a history-conditioned world model) changes two things at once compared
+with its baseline (a reactive policy without history): it adds memory *and* a world model. Following
+the professor's feedback, we separate the two with a 2 x 2 design.
+
+## The 2 x 2 comparison
+
+All four models share the same dataset, image encoder, and history encoder. The history `h_t`
+summarizes previous actions and outcomes: `(d_k, I_before_k, I_after_k)` for `k < t`.
+
+|                         | no history | with history `h_t` |
+|-------------------------|------------|--------------------|
+| direct policy (Diffusion Policy) | **A** | **B** |
+| world model + planner   | **C**      | **D** (proposal's main method) |
+
+- **Memory effect** (main claim): B vs. A and D vs. C.
+- **World-model effect** (secondary claim): C vs. A and D vs. B.
+
+### How each model decides
+
+- **Direct policy (A, B):** image (+ history) -> depth. Trained by behavior cloning on
+  **oracle-relabeled** actions: the images and histories in the dataset are kept, and the target
+  action at every step is replaced by the oracle's choice `oracle_depth(tau)` (env/task.py). Imitating
+  the logged actions would be unfair: most of them are random or follow a fixed increasing schedule.
+  Note for the report: the policies receive oracle supervision that the world models do not.
+- **World model + planner (C, D):** the world model predicts the outcome (remaining stain mask) of a
+  candidate depth from the current image (+ history). It is trained on the raw logged transitions; any
+  depths are fine, broader coverage is better. The planner scores candidate depths on a grid with
+  `J = removal - LAMBDA_FORCE * mean_force` (env/task.py, `LAMBDA_FORCE = 0.05` per N; `removal` is
+  the fraction of the *current* stain removed), excludes predicted-unsafe depths, and picks the best.
+- **Shared stopping rule (all settings):** once less than `CLEAN_THRESHOLD = 10 %` of the initial stain
+  is left, which is visible in the image, the robot stops wiping. Without it, J would keep rewarding
+  full-force wipes of an almost clean table. (An objective based on the fraction of the *initial* stain
+  removed was tried in the toy and rejected: with `LAMBDA_FORCE = 0.05` it makes stopping with 20 %
+  of the stain left optimal, even for the oracle.)
+
+## Reference points (not learned)
+
+| Setting | How it picks the depth | Role |
+|---|---|---|
+| E. Oracle | knows `tau`, uses `oracle_depth(tau)` | upper bound |
+| F. WM + tau | world model conditioned on the true `tau` (idea from SuperMimic), with the planner | gap between inferring `tau` from history and knowing it |
+| G. Probe-and-deepen rule | start shallow; if not clean, deepen by a fixed step | simple non-learned use of outcomes; learned models should beat it |
+| H. Fixed deep wipe | always the deepest safe depth | cleans everything but over-presses; shows why the force cost matters |
+
+## Metrics
+
+Per episode of K wipes on a table with `tau ~ Uniform(4, 16) N`:
+
+- remaining stain after K wipes, and number of wipes until less than 5 % remains;
+- excess force over the oracle (mean force minus the oracle's mean force);
+- fraction of unsafe wipes (0.5 s peak force above `F_MAX = 22 N`);
+- cumulative objective `J`.
+
+## Key experiment (one convincing demonstration)
+
+Two tables with **identical images** and different `tau` (`tau_A` low, `tau_B` high). Both are first
+wiped at the same shallow depth `d1`. Each model then chooses `d2`.
+
+Important detail: after the first wipe the images are identical only if the wipe changed nothing on
+table B. A partially successful first wipe leaves a faded stain, and the current image alone then
+carries some information about `tau`. The cleanest demonstration is therefore the proposal's
+Fig. 1(b): `d1 = 1 cm` (about 7 N) with `tau_B >= 10 N`, which removes almost nothing, so table B
+looks exactly like an untouched table.
+
+- Models without history (A, C) then see the same input as on an untouched table and repeat their
+  first-wipe choice: they cannot know that `d1` was already tried and failed.
+- Models with history (B, D) know `d1` failed and should choose a deeper `d2`, close to the oracle.
+
+Main figure: `d2` on table B as a function of `tau_B` (10–16 N), for each model, with the oracle line.
+
+## Toy check results (experiments/toy_check.py)
+
+Scalar version of the task (remaining fraction instead of images, the measured force law, same `tau`
+range, depth schedules, cost and stopping rule); 2000 training episodes, 500 test tables, 4 wipes.
+
+| setting | stain left | wipes to < 10 % | extra force vs. oracle | total J |
+|---|---|---|---|---|
+| A policy | 0.098 | 2.11 | 12.7 N | -0.19 |
+| B policy + h | 0.025 | 1.43 | 6.9 N | 0.16 |
+| C WM | 0.020 | 1.31 | 6.8 N | 0.00 |
+| D WM + h | 0.022 | 1.42 | 6.9 N | 0.16 |
+| E oracle | 0.053 | 1.00 | 0 | 0.31 |
+| F WM + tau | 0.060 | 1.00 | -0.1 N | 0.31 |
+| G probe-and-deepen | 0.025 | 2.71 | 17.5 N | -0.03 |
+| H fixed deep | 0.001 | 1.00 | 8.1 N | -0.05 |
+
+Findings:
+- **Memory effect is large:** B vs. A and D vs. C both gain about 0.15–0.35 in total J.
+- **World model + planner is sound:** F (true `tau` given) matches the oracle, so the cost, the
+  planner, and the learned removal model are consistent.
+- **World model vs. policy:** without history, C beats A. Under uncertainty the behavior-cloned policy
+  outputs the *average* oracle depth (about 1.85 cm), while the planner maximizes the *expected*
+  objective and presses deeper (2.35 cm), which cleans more. With history, B and D are equal in the
+  toy; the image version may differ.
+- **Key experiment:** on the unchanged table B, A outputs the same depth for every `tau_B`; B and D
+  jump to a deeper `d2`. They level off near 2.3 cm while the oracle keeps rising to 2.55 cm, because
+  "no change at 1 cm" only says `tau > ~10 N`; a third wipe is needed to narrow it down.
+- The gap between B/D (J 0.16) and the oracle (0.31) is the price of not knowing `tau` on the first
+  wipe.
+
+## Order of work
+
+1. Toy (non-image) check: scalar version of world model + history and of the policy, using the
+   privileged scalars in the dataset, to validate the idea and the cost before image models.
+2. Image encoder and history encoder; latent world model with a stain-mask decoder; planner.
+3. Diffusion Policy with and without history (oracle-relabeled).
+4. 2 x 2 + reference points; key experiment.
+5. Extensions: pixel-space world model (why latent rather than pixel), inverse dynamics
+   regularization, broader generalization (appearance, unseen `tau`).

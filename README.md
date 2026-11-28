@@ -21,6 +21,7 @@ Windows (PowerShell):
 python -m venv .venv
 .venv\Scripts\Activate.ps1   # if blocked: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 pip install -r requirements.txt
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128   # GPU build (RTX 50 series needs CUDA 12.8+)
 git clone --depth 1 https://github.com/google-deepmind/mujoco_menagerie.git
 ```
 
@@ -59,6 +60,8 @@ print(info["removed_fraction"], info["mean_force"])
 | `env/dataset.py` | Episode file format (`save_episode` / `load_episode`) and the data-collection depth schedules |
 | `scripts/generate_dataset.py` | Parallel dataset generation (one worker per core), resumable, with a summary and `manifest.json` |
 | `scripts/check_*.py` | One check per build step; together they form the regression test suite |
+| `experiments/toy_check.py` | Scalar (non-image) version of the 2 x 2 comparison, to validate the design |
+| `docs/experiment_design.md` | Central claim, the 2 x 2 comparison, reference points, metrics, key experiment, toy results |
 
 ## Checks
 
@@ -108,6 +111,6 @@ an interrupted run.
 
 - [x] Steps 1–8: simulation environment and acceptance checks
 - [x] Data collection schedules and parallel dataset generation
-- [ ] Small dataset (200 episodes) and a toy (non-image) check of world model + history
+- [x] Small dataset (200 episodes) and a toy (non-image) check of the 2 x 2 design
 - [ ] Encoder, world model, planner; Diffusion Policy baselines (with and without history)
 - [ ] 2 x 2 comparison, reference baselines, key experiment (same image, different `tau`)

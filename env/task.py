@@ -9,6 +9,9 @@ LAMBDA_FORCE  force cost in the planning objective J = removal - LAMBDA_FORCE * 
             At 95 % removal the removal curve gains about 0.05 per extra newton, so this value puts the
             optimum of J near "remove about 95 % with just enough force".
 DEPTH_RANGE commanded depths the policies and planners may choose from (m).
+CLEAN_THRESHOLD  shared stopping rule: once less than this fraction of the initial stain is left (visible
+            in the image), every setting stops wiping. Without it, J (which counts the fraction of the
+            *current* stain removed) would keep rewarding full-force wipes of an almost clean table.
 
 The oracle (which knows tau) uses the single-wipe 95 % depth d95(tau) measured by scripts/check_env.py
 (d95 = 0.96, 1.23, 1.49, 1.77, 2.07, 2.35, 2.63 cm for tau = 4, 6, ..., 16 N). It is linear in tau:
@@ -18,6 +21,7 @@ TAU_RANGE = (4.0, 16.0)
 F_MAX = 22.0
 LAMBDA_FORCE = 0.05
 DEPTH_RANGE = (0.0, 0.03)
+CLEAN_THRESHOLD = 0.10
 ORACLE_SLOPE = 0.0013982      # m/N
 ORACLE_INTERCEPT = 0.003875   # m
 
