@@ -1,30 +1,37 @@
-"""Episode storage and the data-collection depth schedules.
+"""Episodes, their storage, and the data-collection depth schedules.
 
-An episode is one table (hidden tau, one random stain) wiped K times. It is stored as one compressed
-.npz file:
+An episode is one table (hidden tau) with N_STAINS stains that appear one after another. Each stain is
+wiped until less than CLEAN_THRESHOLD of it is left or MAX_WIPES_PER_STAIN wipes were used; then the
+next stain appears. One episode is stored as one compressed .npz file with one entry per wipe
+(W wipes in total, W <= N_STAINS * MAX_WIPES_PER_STAIN):
 
-    images            (K + 1, H, W, 3) uint8   overhead image before the first wipe and after each wipe
-    depths            (K,) float32             commanded depth of each wipe (m)
+    image_before      (W, H, W_img, 3) uint8   overhead image right before the wipe
+    image_after       (W, H, W_img, 3) uint8   overhead image right after the wipe
+    depth             (W,) float32             commanded depth (m)
+    stain_index       (W,) int16               which stain (0, 1, 2, ...) the wipe was on
+    removed_fraction  (W,) float32             fraction of the stain present before the wipe that it removed
+    amount_before     (W, n, n) float16        stain grid before the wipe, privileged
+    amount_after      (W, n, n) float16        stain grid after the wipe, privileged
+    mean_force        (W,) float32             pass-averaged force on the stain (N), privileged
+    max_avg_force     (W,) float32             max 0.5 s moving-average force (N), privileged (safety)
     tau               () float32               hidden cleaning threshold (N), privileged
-    amounts           (K + 1, n, n) float16    stain grid before the first wipe and after each wipe, privileged
-    removed_fraction  (K,) float32             fraction of the stain present before each wipe that it removed
-    mean_force        (K,) float32             pass-averaged force on the stain (N), privileged
-    max_avg_force     (K,) float32             max 0.5 s moving-average force (N), privileged (safety)
-    schedule          () str                   which depth schedule generated the episode
-    stain_seed        () int64                 seed of the random stain
+    cleaned           (N_STAINS,) float32      cleaned fraction of each stain at the end
+    schedule          () str                   depth schedule used to collect the episode
+    stain_seeds       (N_STAINS,) int64        seeds of the random stains
 """
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
-from env.task import DEPTH_RANGE, oracle_depth
+from env.task import CLEAN_THRESHOLD, DEPTH_RANGE, MAX_WIPES_PER_STAIN, N_STAINS, oracle_depth
 
 # Mixture of depth schedules used for data collection (probabilities sum to 1).
 SCHEDULE_PROBS = {"increasing": 0.5, "random": 0.3, "near_oracle": 0.2}
 
 
 def sample_depths(schedule: str, tau: float, n_wipes: int, rng: np.random.Generator) -> np.ndarray:
-    """Commanded depths (m) for one episode.
+    """Commanded depths (m) for up to n_wipes wipes, consumed in order across the stains.
 
     increasing   start shallow (0.25-1.5 cm) and deepen by 0.2-0.8 cm each wipe: "probe, then press harder"
     random       independent uniform depths over the whole action range, including unsafe ones
@@ -42,18 +49,52 @@ def sample_depths(schedule: str, tau: float, n_wipes: int, rng: np.random.Genera
     return np.clip(d, lo, hi)
 
 
-def save_episode(path: str | Path, images, infos, schedule: str = "", stain_seed: int = -1) -> None:
+def run_episode(env, tau: float, stain_seeds, choose_depth: Callable[[dict], float]) -> dict:
+    """Play one episode in a WipeEnv.
+
+    choose_depth(context) returns the depth for the next wipe; context holds the current image, the
+    history so far (list of per-wipe records), the stain index, and the wipe index within the stain.
+    A returned depth of 0 means "stop wiping this stain". Returns the episode as a dict of lists.
+    """
+    records = []
+    cleaned = []
+    for k, seed in enumerate(stain_seeds):
+        image = env.reset(tau=tau, stain_seed=seed) if k == 0 else env.new_stain(stain_seed=seed)
+        initial = env.field.amount.sum()
+        for j in range(MAX_WIPES_PER_STAIN):
+            if env.field.amount.sum() < CLEAN_THRESHOLD * initial:
+                break
+            d = float(choose_depth({"image": image, "history": records, "stain_index": k, "wipe_in_stain": j}))
+            if d <= 0:
+                break
+            image_after, info = env.step(d)
+            records.append({"image_before": image, "image_after": image_after, "depth": d, "stain_index": k,
+                            "removed_fraction": info["removed_fraction"], "amount_before": info["amount_before"],
+                            "amount_after": info["amount_after"], "mean_force": info["mean_force"],
+                            "max_avg_force": info["max_avg_force"]})
+            image = image_after
+        cleaned.append(1.0 - env.field.amount.sum() / initial)
+    return {"records": records, "cleaned": cleaned, "tau": float(tau), "stain_seeds": list(stain_seeds)}
+
+
+def save_episode(path: str | Path, episode: dict, schedule: str = "") -> None:
+    rec = episode["records"]
+    stack = lambda key, dtype: np.array([r[key] for r in rec], dtype=dtype)
     np.savez_compressed(
         path,
-        images=np.stack(images).astype(np.uint8),
-        depths=np.array([i["depth"] for i in infos], dtype=np.float32),
-        tau=np.float32(infos[0]["tau"]),
-        amounts=np.stack([infos[0]["amount_before"]] + [i["amount_after"] for i in infos]).astype(np.float16),
-        removed_fraction=np.array([i["removed_fraction"] for i in infos], dtype=np.float32),
-        mean_force=np.array([i["mean_force"] for i in infos], dtype=np.float32),
-        max_avg_force=np.array([i["max_avg_force"] for i in infos], dtype=np.float32),
+        image_before=stack("image_before", np.uint8),
+        image_after=stack("image_after", np.uint8),
+        depth=stack("depth", np.float32),
+        stain_index=stack("stain_index", np.int16),
+        removed_fraction=stack("removed_fraction", np.float32),
+        amount_before=stack("amount_before", np.float16),
+        amount_after=stack("amount_after", np.float16),
+        mean_force=stack("mean_force", np.float32),
+        max_avg_force=stack("max_avg_force", np.float32),
+        tau=np.float32(episode["tau"]),
+        cleaned=np.array(episode["cleaned"], dtype=np.float32),
         schedule=np.array(schedule),
-        stain_seed=np.int64(stain_seed),
+        stain_seeds=np.array(episode["stain_seeds"], dtype=np.int64),
     )
 
 
@@ -62,3 +103,14 @@ def load_episode(path: str | Path) -> dict:
         ep = {k: f[k] for k in f.files}
     ep["schedule"] = str(ep.get("schedule", ""))
     return ep
+
+
+def episode_seeds(index: int, base_seed: int) -> dict:
+    """Everything random about episode `index`, from its own seed (independent of worker order)."""
+    rng = np.random.default_rng([base_seed, index])
+    from env.task import TAU_RANGE
+    tau = float(rng.uniform(*TAU_RANGE))
+    schedule = str(rng.choice(list(SCHEDULE_PROBS), p=list(SCHEDULE_PROBS.values())))
+    depths = sample_depths(schedule, tau, N_STAINS * MAX_WIPES_PER_STAIN, rng)
+    stain_seeds = [int(x) for x in rng.integers(0, 2**31 - 1, N_STAINS)]
+    return {"tau": tau, "schedule": schedule, "depths": depths.tolist(), "stain_seeds": stain_seeds}

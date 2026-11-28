@@ -5,7 +5,21 @@
 1. **Main claim (memory).** Action-outcome history lets a robot infer a contact property it cannot
    see — the cleaning threshold `tau` — and choose the right pressing depth.
 2. **Secondary claim (world model).** Given the same history, a world model with planning does better
-   (or worse) than a direct policy. We do not presuppose the answer.
+   (or worse) than a direct policy. We do not presuppose the direction: the main claim does not depend
+   on it, and a tie or a win for the policy is a reportable finding.
+
+## Task structure
+
+One episode = one table (one hidden `tau ~ Uniform(4, 16) N`) with `N_STAINS = 3` stains that appear one
+after another. Each stain gets at most `MAX_WIPES_PER_STAIN = 3` wipes and is done once less than
+`CLEAN_THRESHOLD = 10 %` of it is left. The action-outcome history carries over from stain to stain.
+
+Why several stains: with a single stain, the best strategy under uncertainty is one fairly deep first
+wipe, which cleans most tables at once; there is then no later decision that could use what the first
+wipe revealed, and memory has almost no value (toy check: score 0.00 without history vs. -0.01 with it
+for the world model). With repeated stains on the same table, what the robot learns about the table on
+earlier stains pays off on later ones — the situation of a robot that cleans the same surface again
+and again.
 
 The proposal's main method (a history-conditioned world model) changes two things at once compared
 with its baseline (a reactive policy without history): it adds memory *and* a world model. Following
@@ -36,6 +50,10 @@ summarizes previous actions and outcomes: `(d_k, I_before_k, I_after_k)` for `k 
   depths are fine, broader coverage is better. The planner scores candidate depths on a grid with
   `J = removal - LAMBDA_FORCE * mean_force` (env/task.py, `LAMBDA_FORCE = 0.05` per N; `removal` is
   the fraction of the *current* stain removed), excludes predicted-unsafe depths, and picks the best.
+- **Per-wipe decision objective vs. episode metric:** the planner decides each wipe with `J` above. The
+  episode is evaluated with `episode_score = sum over stains of the cleaned fraction - LAMBDA_FORCE *
+  total force`. Summing the per-wipe `J` would double count, since its removal term is relative to the
+  stain left before each wipe (two partial wipes would score more than one complete wipe).
 - **Shared stopping rule (all settings):** once less than `CLEAN_THRESHOLD = 10 %` of the initial stain
   is left, which is visible in the image, the robot stops wiping. Without it, J would keep rewarding
   full-force wipes of an almost clean table. (An objective based on the fraction of the *initial* stain
@@ -50,15 +68,19 @@ summarizes previous actions and outcomes: `(d_k, I_before_k, I_after_k)` for `k 
 | F. WM + tau | world model conditioned on the true `tau` (idea from SuperMimic), with the planner | gap between inferring `tau` from history and knowing it |
 | G. Probe-and-deepen rule | start shallow; if not clean, deepen by a fixed step | simple non-learned use of outcomes; learned models should beat it |
 | H. Fixed deep wipe | always the deepest safe depth | cleans everything but over-presses; shows why the force cost matters |
+| I. Bayes-optimal | true response model, posterior over `tau` from the history, greedy planner | the best possible decision *without* knowing `tau`: the right yardstick for B and D (the oracle line cannot be reached from a censored outcome such as "1 cm did nothing") |
 
 ## Metrics
 
-Per episode of K wipes on a table with `tau ~ Uniform(4, 16) N`:
+Per episode (one table, three stains):
 
-- remaining stain after K wipes, and number of wipes until less than 5 % remains;
-- excess force over the oracle (mean force minus the oracle's mean force);
-- fraction of unsafe wipes (0.5 s peak force above `F_MAX = 22 N`);
-- cumulative objective `J`.
+- `episode_score` (main metric, see above);
+- mean cleaned fraction per stain, number of wipes, total force and extra force over the oracle;
+- fraction of unsafe wipes (0.5 s peak force above `F_MAX = 22 N`).
+
+Candidate extra evaluation (does not favor either side, measures it): **change the objective at test
+time** (e.g. a different `LAMBDA_FORCE` or `F_MAX`). A world model with a planner re-plans without
+retraining; a policy trained for the original objective cannot adapt.
 
 ## Key experiment (one convincing demonstration)
 
@@ -75,37 +97,47 @@ looks exactly like an untouched table.
   first-wipe choice: they cannot know that `d1` was already tried and failed.
 - Models with history (B, D) know `d1` failed and should choose a deeper `d2`, close to the oracle.
 
-Main figure: `d2` on table B as a function of `tau_B` (10–16 N), for each model, with the oracle line.
+Main figure: `d2` on table B as a function of `tau_B` (10–16 N), for each model, with the Bayes-optimal
+and oracle lines.
+
+Second figure (carry-over): the first depth each setting uses on the **second stain** of the same table,
+as a function of `tau`. Without history it is the same for every table; with history it should follow
+the Bayes-optimal line.
 
 ## Toy check results (experiments/toy_check.py)
 
-Scalar version of the task (remaining fraction instead of images, the measured force law, same `tau`
-range, depth schedules, cost and stopping rule); 2000 training episodes, 500 test tables, 4 wipes.
+Scalar version of the task: remaining fraction instead of images, the measured force law, same `tau`
+range, depth schedules, cost, stopping rule and three-stain episodes; 2000 training episodes, 300 test
+tables. The toy policy regresses the oracle depth (MSE) instead of using a diffusion model.
 
-| setting | stain left | wipes to < 10 % | extra force vs. oracle | total J |
+| setting | cleaned per stain | wipes | total force | score |
 |---|---|---|---|---|
-| A policy | 0.098 | 2.11 | 12.7 N | -0.19 |
-| B policy + h | 0.025 | 1.43 | 6.9 N | 0.16 |
-| C WM | 0.020 | 1.31 | 6.8 N | 0.00 |
-| D WM + h | 0.022 | 1.42 | 6.9 N | 0.16 |
-| E oracle | 0.053 | 1.00 | 0 | 0.31 |
-| F WM + tau | 0.060 | 1.00 | -0.1 N | 0.31 |
-| G probe-and-deepen | 0.025 | 2.71 | 17.5 N | -0.03 |
-| H fixed deep | 0.001 | 1.00 | 8.1 N | -0.05 |
+| A policy | 0.874 | 5.13 | 67.8 N | -0.77 |
+| B policy + h | 0.969 | 3.43 | 46.8 N | 0.57 |
+| C WM | 0.921 | 4.34 | 59.6 N | -0.22 |
+| D WM + h | 0.966 | 3.56 | 48.0 N | 0.50 |
+| I Bayes-optimal | 0.970 | 3.39 | 48.1 N | 0.51 |
+| E oracle | 0.947 | 3.00 | 38.3 N | 0.93 |
+| F WM + tau | 0.950 | 3.00 | 38.5 N | 0.92 |
+| G probe-and-deepen | 0.938 | 4.44 | 53.2 N | 0.15 |
+| H fixed deep | 0.999 | 3.00 | 62.7 N | -0.14 |
 
 Findings:
-- **Memory effect is large:** B vs. A and D vs. C both gain about 0.15–0.35 in total J.
-- **World model + planner is sound:** F (true `tau` given) matches the oracle, so the cost, the
-  planner, and the learned removal model are consistent.
-- **World model vs. policy:** without history, C beats A. Under uncertainty the behavior-cloned policy
-  outputs the *average* oracle depth (about 1.85 cm), while the planner maximizes the *expected*
-  objective and presses deeper (2.35 cm), which cleans more. With history, B and D are equal in the
-  toy; the image version may differ.
-- **Key experiment:** on the unchanged table B, A outputs the same depth for every `tau_B`; B and D
-  jump to a deeper `d2`. They level off near 2.3 cm while the oracle keeps rising to 2.55 cm, because
-  "no change at 1 cm" only says `tau > ~10 N`; a third wipe is needed to narrow it down.
-- The gap between B/D (J 0.16) and the oracle (0.31) is the price of not knowing `tau` on the first
-  wipe.
+- **Memory effect is large:** +1.3 (B vs. A) and +0.7 (D vs. C) in score.
+- **B and D reach the Bayes-optimal level** (0.57 / 0.50 vs. 0.51): they use essentially all the
+  information the history contains. The remaining gap to the oracle (0.93) is the unavoidable cost of
+  learning `tau` on the first stain.
+- **World model vs. policy:** without history the world model is clearly better (C -0.22 vs. A -0.77):
+  under uncertainty the behavior-cloned policy outputs the *average* oracle depth and gets stuck, while
+  the planner maximizes the *expected* objective. With history they are about equal (D 0.50 vs. B 0.57,
+  single seed). Caveat: a real Diffusion Policy samples depths instead of averaging, so A may do better
+  in the image version.
+- **F matches the oracle:** cost, planner and learned removal model are consistent.
+- **Key experiment 1** (d1 = 1 cm leaves table B unchanged): A and C give one depth for every `tau_B`;
+  B and D deepen and follow the Bayes-optimal line (they level off near 2.3 cm, as Bayes does, because
+  "no change at 1 cm" only says `tau > ~10 N`).
+- **Key experiment 2** (first wipe on the second stain): A and C stay constant; B and D track the
+  Bayes-optimal line and reach the oracle for high `tau` (2.30 / 2.55 cm at 14 / 16 N).
 
 ## Order of work
 

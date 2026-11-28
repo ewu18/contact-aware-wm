@@ -81,14 +81,15 @@ Each script prints its checks and saves figures under `outputs/`.
 ## Generating data
 
 ```powershell
-python scripts/generate_dataset.py --episodes 200 --out data/v0
+python scripts/generate_dataset.py --episodes 2000 --out data/v1
 ```
 
-Each episode draws `tau ~ Uniform(4, 16) N` and a random stain, then wipes 4 times with depths from one
-of three schedules: increasing (50 %: start shallow, deepen 0.2–0.8 cm per wipe), random (30 %: uniform
-over 0–3 cm), near-oracle (20 %: the oracle's 95 % depth plus noise). The default number of workers is
-the CPU count minus two. Episodes are written one `.npz` file each; rerunning the same command resumes
-an interrupted run.
+Each episode is one table (`tau ~ Uniform(4, 16) N`) with three random stains in a row; each stain is
+wiped until less than 10 % is left or 3 wipes were used. Depths come from one of three schedules:
+increasing (50 %: start shallow, deepen 0.2–0.8 cm per wipe), random (30 %: uniform over 0–3 cm),
+near-oracle (20 %: the oracle's 95 % depth plus noise). The default number of workers is the CPU count
+minus two. Episodes are written one `.npz` file each (format in `env/dataset.py`); rerunning the same
+command resumes an interrupted run.
 
 ## Main design choices
 
@@ -104,8 +105,10 @@ an interrupted run.
   (about 3.1 mm per pixel). Before/after images are pixel-aligned.
 - **Photos with the arm out of view.** By default the renderer hides the robot instead of simulating the
   move to `park`; `WipeConfig(physical_park=True)` does the real move, and both give the same images.
-- **Cost of pressing hard.** Planning objective `J = removal - 0.05 * mean_force`; wipes whose 0.5 s
-  peak force exceeds `F_MAX = 22 N` are unsafe; tables use `tau` in [4, 16] N (all cleanable safely).
+- **Cost of pressing hard.** Per-wipe planning objective `J = removal - 0.05 * mean_force`; wipes whose
+  0.5 s peak force exceeds `F_MAX = 22 N` are unsafe; tables use `tau` in [4, 16] N (all cleanable safely).
+- **Episodes with three stains on the same table**, so that what is learned about the table on one stain
+  pays off on the next. Episode metric: stains cleaned minus `0.05 * total force`.
 
 ## Status
 

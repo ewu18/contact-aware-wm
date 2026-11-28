@@ -1,14 +1,16 @@
 """Generate a dataset of wiping episodes in parallel (one worker process per CPU core).
 
-Each episode: tau ~ Uniform(TAU_RANGE), a random stain, K wipes whose depths follow one of the
-data-collection schedules (env/dataset.py: increasing 50 %, random 30 %, near-oracle 20 %).
+Each episode: one table with tau ~ Uniform(TAU_RANGE) and N_STAINS random stains in a row; each stain
+is wiped until less than CLEAN_THRESHOLD is left or MAX_WIPES_PER_STAIN wipes were used. Depths follow
+one of the data-collection schedules (env/dataset.py: increasing 50 %, random 30 %, near-oracle 20 %),
+consumed in order across the stains.
 Episodes are written as data/<name>/episode_00000.npz ...; existing files are skipped, so an
 interrupted run can be resumed by running the same command again. A summary (and manifest.json) is
 written at the end.
 
 Usage:
-    python scripts/generate_dataset.py --episodes 200 --out data/v0          # default 14 workers
-    python scripts/generate_dataset.py --summary-only --out data/v0          # just re-print the summary
+    python scripts/generate_dataset.py --episodes 2000 --out data/v1         # workers = CPU count - 2
+    python scripts/generate_dataset.py --summary-only --out data/v1          # just re-print the summary
 """
 import argparse
 import json
@@ -21,8 +23,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from env.dataset import SCHEDULE_PROBS, load_episode, sample_depths, save_episode  # noqa: E402
-from env.task import F_MAX, TAU_RANGE, oracle_depth  # noqa: E402
+from env.dataset import SCHEDULE_PROBS, episode_seeds, load_episode, run_episode, save_episode  # noqa: E402
+from env.task import F_MAX, LAMBDA_FORCE, N_STAINS, oracle_depth  # noqa: E402
 
 _ENV = None  # one environment per worker process
 
@@ -33,30 +35,16 @@ def _init_worker() -> None:
     _ENV = WipeEnv()
 
 
-def episode_plan(index: int, base_seed: int, n_wipes: int) -> dict:
-    """Everything random about an episode, drawn from its own seed (independent of worker order)."""
-    rng = np.random.default_rng([base_seed, index])
-    tau = float(rng.uniform(*TAU_RANGE))
-    schedule = str(rng.choice(list(SCHEDULE_PROBS), p=list(SCHEDULE_PROBS.values())))
-    depths = sample_depths(schedule, tau, n_wipes, rng)
-    stain_seed = int(rng.integers(0, 2**31 - 1))
-    return {"tau": tau, "schedule": schedule, "depths": depths.tolist(), "stain_seed": stain_seed}
-
-
-def run_episode(index: int, base_seed: int, n_wipes: int, out_dir: str) -> tuple[int, float]:
+def generate_one(index: int, base_seed: int, out_dir: str) -> tuple[int, float]:
     path = Path(out_dir) / f"episode_{index:05d}.npz"
     if path.exists():
         return index, 0.0
     t0 = time.perf_counter()
-    plan = episode_plan(index, base_seed, n_wipes)
-    images = [_ENV.reset(tau=plan["tau"], stain_seed=plan["stain_seed"])]
-    infos = []
-    for d in plan["depths"]:
-        img, info = _ENV.step(d)
-        images.append(img)
-        infos.append(info)
+    plan = episode_seeds(index, base_seed)
+    depths = plan["depths"]
+    episode = run_episode(_ENV, plan["tau"], plan["stain_seeds"], lambda ctx: depths[len(ctx["history"])])
     tmp = path.with_suffix(".tmp.npz")
-    save_episode(tmp, images, infos, schedule=plan["schedule"], stain_seed=plan["stain_seed"])
+    save_episode(tmp, episode, schedule=plan["schedule"])
     os.replace(tmp, path)  # atomic: a crash never leaves a half-written episode
     return index, time.perf_counter() - t0
 
@@ -69,12 +57,13 @@ def summarize(out_dir: Path) -> None:
     rows = []
     for f in files:
         ep = load_episode(f)
-        remaining = ep["amounts"][-1].astype(float).sum() / max(ep["amounts"][0].astype(float).sum(), 1e-9)
         rows.append({
             "file": f.name, "tau": float(ep["tau"]), "schedule": ep["schedule"],
-            "depths_cm": [round(100 * float(d), 3) for d in ep["depths"]],
+            "depths_cm": [round(100 * float(d), 3) for d in ep["depth"]],
+            "stain_index": [int(k) for k in ep["stain_index"]],
             "removed_fraction": [round(float(r), 4) for r in ep["removed_fraction"]],
-            "final_remaining": round(float(remaining), 4),
+            "cleaned": [round(float(c), 4) for c in ep["cleaned"]],
+            "total_force": round(float(ep["mean_force"].sum()), 2),
             "unsafe_wipes": int((ep["max_avg_force"] > F_MAX).sum()),
         })
     with open(out_dir / "manifest.json", "w") as fh:
@@ -82,31 +71,33 @@ def summarize(out_dir: Path) -> None:
 
     taus = np.array([r["tau"] for r in rows])
     depths = np.concatenate([r["depths_cm"] for r in rows])
+    n_wipes = np.array([len(r["depths_cm"]) for r in rows])
     size_mb = sum(f.stat().st_size for f in files) / 2**20
-    print(f"\n{len(rows)} episodes, {len(depths)} wipes, {size_mb:.1f} MB in {out_dir}")
+    print(f"\n{len(rows)} episodes, {n_wipes.sum()} wipes ({n_wipes.mean():.1f} per episode), "
+          f"{size_mb:.1f} MB in {out_dir}")
     print(f"tau: min {taus.min():.1f}, max {taus.max():.1f}, mean {taus.mean():.1f} N")
     print(f"depth: min {depths.min():.2f}, max {depths.max():.2f} cm; histogram (0.5 cm bins): "
           f"{np.histogram(depths, bins=np.arange(0, 3.01, 0.5))[0].tolist()}")
-    print(f"{'schedule':<12} {'episodes':>9} {'cleaned (<5% left)':>19} {'mean final left':>16} {'unsafe wipes':>13}")
+    print(f"{'schedule':<12} {'episodes':>9} {'stains cleaned':>15} {'wipes/episode':>14} {'unsafe wipes':>13} "
+          f"{'mean score':>11}")
     for name in SCHEDULE_PROBS:
         sub = [r for r in rows if r["schedule"] == name]
         if not sub:
             continue
-        left = np.array([r["final_remaining"] for r in sub])
-        print(f"{name:<12} {len(sub):>9} {np.mean(left < 0.05):>19.2f} {left.mean():>16.3f} "
-              f"{sum(r['unsafe_wipes'] for r in sub):>13}")
-    # How informative is the first wipe? Fraction of episodes where wipe 1 removed less than half.
+        cleaned = np.array([c for r in sub for c in r["cleaned"]])
+        score = np.mean([sum(r["cleaned"]) - LAMBDA_FORCE * r["total_force"] for r in sub])
+        print(f"{name:<12} {len(sub):>9} {np.mean(cleaned > 0.9):>15.2f} "
+              f"{np.mean([len(r['depths_cm']) for r in sub]):>14.1f} {sum(r['unsafe_wipes'] for r in sub):>13} "
+              f"{score:>11.2f}")
     first = np.array([r["removed_fraction"][0] for r in rows])
-    print(f"first wipe removed < 50 % in {np.mean(first < 0.5):.2f} of episodes "
-          f"(these 'failed first tries' are what the history has to learn from)")
-    print(f"oracle depths for reference: tau = 4 N -> {100 * oracle_depth(4):.2f} cm, "
-          f"16 N -> {100 * oracle_depth(16):.2f} cm")
+    print(f"first wipe of the episode removed < 50 % in {np.mean(first < 0.5):.2f} of episodes")
+    print(f"stains per episode: {N_STAINS}; score = stains cleaned - {LAMBDA_FORCE} * total force (N); "
+          f"oracle depth tau = 4 N -> {100 * oracle_depth(4):.2f} cm, 16 N -> {100 * oracle_depth(16):.2f} cm")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--episodes", type=int, default=200)
-    parser.add_argument("--wipes", type=int, default=4)
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", default="data/v0")
@@ -117,12 +108,12 @@ def main() -> None:
 
     if not args.summary_only:
         todo = [i for i in range(args.episodes) if not (out / f"episode_{i:05d}.npz").exists()]
-        print(f"Generating {len(todo)} of {args.episodes} episodes ({args.wipes} wipes each) "
+        print(f"Generating {len(todo)} of {args.episodes} episodes ({N_STAINS} stains each) "
               f"with {args.workers} workers into {out}")
         t0 = time.perf_counter()
         done = 0
         with ProcessPoolExecutor(max_workers=args.workers, initializer=_init_worker) as pool:
-            futures = [pool.submit(run_episode, i, args.seed, args.wipes, str(out)) for i in todo]
+            futures = [pool.submit(generate_one, i, args.seed, str(out)) for i in todo]
             for fut in as_completed(futures):
                 fut.result()
                 done += 1

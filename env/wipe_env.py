@@ -98,14 +98,18 @@ class WipeEnv:
     def reset(self, tau: float, stain_seed: int | None = None, amount: np.ndarray | None = None) -> np.ndarray:
         """New table: hidden threshold tau (N) and a stain (random from stain_seed, or given amounts)."""
         self.tau = float(tau)
+        if self.cfg.physical_park:
+            mujoco.mj_resetDataKeyframe(self.model, self.data, self.park_key)
+            mujoco.mj_forward(self.model, self.data)
+        return self.new_stain(stain_seed, amount)
+
+    def new_stain(self, stain_seed: int | None = None, amount: np.ndarray | None = None) -> np.ndarray:
+        """A new stain on the SAME table (tau unchanged), replacing whatever is left of the old one."""
         if amount is None:
             margin = int(np.ceil(self.scene.pad_radius / self.stain_cfg.resolution))
             amount = random_stain(self.field.n, np.random.default_rng(stain_seed), margin_cells=margin)
         self.field.set_amount(amount)
         self.field.reset_accumulators()
-        if self.cfg.physical_park:
-            mujoco.mj_resetDataKeyframe(self.model, self.data, self.park_key)
-            mujoco.mj_forward(self.model, self.data)
         return self.render()
 
     def step(self, depth: float) -> tuple[np.ndarray, dict]:

@@ -9,6 +9,14 @@ LAMBDA_FORCE  force cost in the planning objective J = removal - LAMBDA_FORCE * 
             At 95 % removal the removal curve gains about 0.05 per extra newton, so this value puts the
             optimum of J near "remove about 95 % with just enough force".
 DEPTH_RANGE commanded depths the policies and planners may choose from (m).
+Episode structure (2026-11-28): one table (one tau) and N_STAINS stains that appear one after another;
+each stain gets at most MAX_WIPES_PER_STAIN wipes and is done when less than CLEAN_THRESHOLD of it is
+left. The action-outcome history carries over from stain to stain, so what the robot learns about the
+table on earlier stains can be used on later ones.
+episode_score  evaluation metric for a whole episode: total stain cleaned (sum over stains of the
+            cleaned fraction) minus LAMBDA_FORCE * total force. Summing the per-wipe J instead would
+            double count: J measures removal relative to the stain left before each wipe, so two partial
+            wipes would score more than one complete wipe.
 CLEAN_THRESHOLD  shared stopping rule: once less than this fraction of the initial stain is left (visible
             in the image), every setting stops wiping. Without it, J (which counts the fraction of the
             *current* stain removed) would keep rewarding full-force wipes of an almost clean table.
@@ -22,6 +30,8 @@ F_MAX = 22.0
 LAMBDA_FORCE = 0.05
 DEPTH_RANGE = (0.0, 0.03)
 CLEAN_THRESHOLD = 0.10
+N_STAINS = 3
+MAX_WIPES_PER_STAIN = 3
 ORACLE_SLOPE = 0.0013982      # m/N
 ORACLE_INTERCEPT = 0.003875   # m
 
@@ -39,3 +49,8 @@ def planning_objective(removed_fraction: float, mean_force: float) -> float:
 
 def is_unsafe(max_avg_force: float) -> bool:
     return max_avg_force > F_MAX
+
+
+def episode_score(cleaned_per_stain, total_force: float) -> float:
+    """Episode metric: sum of cleaned fractions over the stains minus lambda * total force (N)."""
+    return float(sum(cleaned_per_stain)) - LAMBDA_FORCE * float(total_force)

@@ -124,10 +124,15 @@ def main() -> None:
           "'remaining' is relative to the start of the episode)")
 
     path = OUT / "episode_000.npz"
-    save_episode(path, images, infos)
+    records = [{"image_before": images[k], "image_after": images[k + 1], "depth": i["depth"], "stain_index": 0,
+                "removed_fraction": i["removed_fraction"], "amount_before": i["amount_before"],
+                "amount_after": i["amount_after"], "mean_force": i["mean_force"], "max_avg_force": i["max_avg_force"]}
+               for k, i in enumerate(infos)]
+    save_episode(path, {"records": records, "cleaned": [1.0 - total_left], "tau": TAU, "stain_seeds": [0]})
     loaded = np.load(path)
-    same = (np.array_equal(loaded["images"], np.stack(images)) and np.allclose(loaded["depths"], DEPTHS)
-            and float(loaded["tau"]) == TAU)
+    same = (np.array_equal(loaded["image_before"], np.stack(images[:-1]))
+            and np.array_equal(loaded["image_after"], np.stack(images[1:]))
+            and np.allclose(loaded["depth"], DEPTHS) and float(loaded["tau"]) == TAU)
     print(f"\nSaved {path} ({path.stat().st_size / 1024:.0f} KB); reloads unchanged: {same}; "
           f"arrays: " + ", ".join(f"{k} {loaded[k].shape}" for k in loaded.files))
     save_plots(env, images, infos)
