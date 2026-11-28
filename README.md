@@ -60,6 +60,8 @@ print(info["removed_fraction"], info["mean_force"])
 | `env/dataset.py` | Episode file format (`save_episode` / `load_episode`) and the data-collection depth schedules |
 | `scripts/generate_dataset.py` | Parallel dataset generation (one worker per core), resumable, with a summary and `manifest.json` |
 | `scripts/check_*.py` | One check per build step; together they form the regression test suite |
+| `learning/data.py`, `learning/models.py` | Frame cache with pixel-aligned stain masks; shared image encoder and stain-mask decoder |
+| `scripts/train_encoder.py` | Trains the encoder + mask decoder and checks that the latent reads the action outcome |
 | `experiments/toy_check.py` | Scalar (non-image) version of the 2 x 2 comparison, to validate the design |
 | `docs/experiment_design.md` | Central claim, the 2 x 2 comparison, reference points, metrics, key experiment, toy results |
 
@@ -115,5 +117,6 @@ command resumes an interrupted run.
 - [x] Steps 1–8: simulation environment and acceptance checks
 - [x] Data collection schedules and parallel dataset generation
 - [x] Small dataset (200 episodes) and a toy (non-image) check of the 2 x 2 design
-- [ ] Encoder, world model, planner; Diffusion Policy baselines (with and without history)
+- [ ] Image encoder (code done; first run on a small dev set: outcome read from the latent with error 0.017)
+- [ ] World model, planner; Diffusion Policy baselines (with and without history)
 - [ ] 2 x 2 comparison, reference baselines, key experiment (same image, different `tau`)
