@@ -1,0 +1,98 @@
+# Learning Contact-Aware Visual World Models from Action Outcomes
+
+CS 2883R final project (Fall 2026) — Yanchuan Tang, Mingjun Wu.
+
+A Franka Panda wipes stains off a table under Cartesian impedance control. The commanded depth `d` of
+the tool target below the table sets the contact force. Each table has a hidden cleaning threshold
+`tau` (the force needed to remove the stain) that cannot be seen in the image: it only shows up in
+the outcome of a wipe. The research question is whether action-outcome history lets the robot pick
+the right depth, and whether a world model with planning beats a direct policy given the same history.
+
+This repository currently contains the simulation environment (MuJoCo). Models and experiments come
+next.
+
+## Setup
+
+Python 3.10+ (tested with 3.12 and MuJoCo 4.0.1). Run everything from the repository root.
+
+Windows (PowerShell):
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1   # if blocked: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+pip install -r requirements.txt
+git clone --depth 1 https://github.com/google-deepmind/mujoco_menagerie.git
+```
+
+Linux / macOS:
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+git clone --depth 1 https://github.com/google-deepmind/mujoco_menagerie.git
+```
+
+On a headless Linux server, set `MUJOCO_GL=egl` for offscreen rendering.
+
+## Quick start
+
+```python
+from env.wipe_env import WipeEnv
+
+env = WipeEnv()
+image = env.reset(tau=10.0, stain_seed=0)   # 128 x 128 RGB overhead image of the stained table
+image, info = env.step(depth=0.015)         # one full zig-zag wipe at d = 1.5 cm
+print(info["removed_fraction"], info["mean_force"])
+```
+
+## Code layout
+
+| File | Contents |
+|---|---|
+| `env/scene.py` | Scene built with `MjSpec`: Panda (no gripper) on a pedestal, table, wiping tool with a compressible sponge pad, fixed overhead camera, `home` and `park` keyframes |
+| `env/controller.py` | Cartesian impedance controller `tau = J^T (K e - D v) + bias + null-space`, joint-space PD for large moves, min-jerk interpolation |
+| `env/contact.py` | Pad–table normal force from MuJoCo contacts (privileged, environment only) |
+| `env/stain.py` | Stain grid (2 mm cells), random stain generator, removal rule `r = sigmoid((F_bar - tau) / w)` |
+| `env/render.py` | Overhead pinhole camera, table-to-image homography, stain overlay, robot-pixel counter |
+| `env/wipe_env.py` | `WipeEnv`: one action = one zig-zag wipe of the workspace at depth `d` |
+| `env/task.py` | Task constants: `TAU_RANGE`, `F_MAX`, `LAMBDA_FORCE`, `DEPTH_RANGE` |
+| `scripts/check_*.py` | One check per build step; together they form the regression test suite |
+
+## Checks
+
+Each script prints its checks and saves figures under `outputs/`.
+
+| Script | What it verifies |
+|---|---|
+| `scripts/check_install.py mujoco_menagerie/franka_emika_panda/scene.xml` | MuJoCo loads the Panda, steps, and renders offscreen |
+| `scripts/check_scene.py` | TCP pose in `home` / `park`, camera coverage of the workspace |
+| `scripts/check_controller.py` | Free-space tracking: hold, descend, 10 cm square (errors of a few mm, no contacts) |
+| `scripts/check_contact.py` | Depth to force: static force `= K_eff * d` within 1 %, no bounce; sliding force averages |
+| `scripts/check_stain.py` | Stain generator, removal rule, one physical stroke (band width, removal vs. depth, tau shift) |
+| `scripts/check_render.py` | Homography accuracy (< 0.25 px), arm out of view, stain round trip through the image |
+| `scripts/check_wipe.py` | Full wipes: coverage, removal, episode logging; `--compare-park` checks the photo shortcut |
+| `scripts/check_env.py` | Environment acceptance: removal vs. depth for tau = 4–18 N, linear tau shift, cost terms |
+
+## Main design choices
+
+- **Only `tau` varies.** The wiping path is fixed; the only action is the depth `d`.
+- **Depth sets force.** Steady contact force is `F = K_eff * d` with `1 / K_eff = 1 / K_z + 1 / k_sponge`
+  (`K_z = 1000 N/m`, `k_sponge = 3000 N/m`, so `K_eff = 750 N/m`; 3 cm gives 22.5 N).
+- **Compressible sponge pad.** A rigid pad hops while sliding: the arm's inertia couples the backward
+  friction force into an upward acceleration of the pad. A spring-damper "sponge" between the tool and
+  the pad keeps it on the table.
+- **Pass-averaged force.** The instantaneous force still oscillates while sliding, so each cell's
+  removal uses the force averaged over the time the pad was over it.
+- **Fixed overhead camera.** 0.9 m above the workspace center, looking straight down; 128 x 128 images
+  (about 3.1 mm per pixel). Before/after images are pixel-aligned.
+- **Photos with the arm out of view.** By default the renderer hides the robot instead of simulating the
+  move to `park`; `WipeConfig(physical_park=True)` does the real move, and both give the same images.
+- **Cost of pressing hard.** Planning objective `J = removal - 0.05 * mean_force`; wipes whose 0.5 s
+  peak force exceeds `F_MAX = 22 N` are unsafe; tables use `tau` in [4, 16] N (all cleanable safely).
+
+## Status
+
+- [x] Steps 1–8: simulation environment and acceptance checks
+- [ ] Data collection policy and dataset generation
+- [ ] Encoder, world model, planner; Diffusion Policy baselines (with and without history)
+- [ ] 2 x 2 comparison, reference baselines, key experiment (same image, different `tau`)

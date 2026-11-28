@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Third-party robot models (cloned separately, see README)
+mujoco_menagerie
+
+# Generated outputs and logs
+outputs/
+MUJOCO_LOG.TXT
+check_render.png
+
+# Local hand-off artifacts
+*.zip
+step*_reference.png
+camera_location.png

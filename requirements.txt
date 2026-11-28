@@ -1,0 +1,4 @@
+mujoco==4.0.1
+numpy
+pillow
+matplotlib
