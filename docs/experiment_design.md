@@ -215,6 +215,17 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   in `J`, which ignores the stopping rule (see the next point): the decode planner errs deep on new
   stains (one-wipe success 89 % / 95 % on stains 2 / 3, Bayes 79 % / 91 %), which the stopping rule
   rewards. The Bayes reference is therefore "Bayes-greedy", not an upper bound for the episode score.
+- **Paired differences and key experiment 1 over 20 stains (fourth evaluation).** On the same 100
+  tables: D - C +0.83 (0.15), D decode - C +0.99 (0.14), D - G +0.21 (0.05), D decode - G +0.37 (0.05),
+  D - Bayes-greedy -0.10 (0.05), D decode - Bayes-greedy +0.06 (0.05), D decode - D +0.16 (0.05).
+  Key experiment 1, mean d2 over 20 stains per tau_B (standard error <= 0.04 cm): D 1.76 1.87 2.04 2.22
+  2.40 2.49 2.50 cm for tau_B = 10..16 N, oracle 1.79 1.93 2.07 2.21 2.34 2.48 2.62, Bayes-greedy 1.95
+  2.25 2.30 2.30 ... (saturates). D still separates tau_B = 13-16 N, where the 1 cm wipe removed 0.4 % to
+  0.02 %. Under the camera noise model this information is really in the images: a 0.4 % fading darkens
+  thousands of stain pixels by about half a gray level, and averaging over them beats pixel noise of 3
+  levels; exposure jitter is a global gain that the stain / background ratio cancels. The Bayes
+  reference reads the outcome with noise 0.03 and cannot. A real camera (uneven, changing lighting;
+  registration jitter) would likely hide it; testing that is a robustness extension.
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
