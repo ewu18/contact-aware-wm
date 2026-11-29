@@ -83,6 +83,15 @@ def frame_cache(data_dir: str | Path, menagerie_dir: str = "mujoco_menagerie") -
     return cache
 
 
+def episode_schedules(data_dir: str | Path) -> np.ndarray:
+    """Data-collection schedule of every episode, in the frame cache's episode order (sorted file names)."""
+    out = []
+    for path in sorted(Path(data_dir).glob("episode_*.npz")):
+        with np.load(path) as f:
+            out.append(str(f["schedule"]) if "schedule" in f.files else "")
+    return np.array(out)
+
+
 def split_episodes(n_episodes: int, val_fraction: float = 0.1, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """Train / validation split by episode (never by frame, so the two sets share no table)."""
     rng = np.random.default_rng(seed)

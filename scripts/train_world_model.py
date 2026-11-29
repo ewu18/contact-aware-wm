@@ -5,6 +5,13 @@ wipes: (z_before, depth, history) -> z_after. Loss: BCE between the decoded pred
 mask after the wipe, plus a small MSE between predicted and encoded latents, plus BCE between the outcome
 head and the removed fraction read from the two images (vision only; see learning/world_model.py).
 
+Training data exclude the near_oracle episodes by default. That schedule picks its depth from the
+hidden tau (env/dataset.py), so in those episodes the depth carries information about tau that the
+model cannot see: at a given depth, wipes succeed more often than they would for a table of unknown
+tau, and a model fitted to them is too optimistic about shallow wipes (confounding by the logging
+policy). The increasing and random schedules choose depths without tau. --exclude-schedules ""
+trains on everything. Validation uses all validation episodes.
+
 Camera noise (env/camera_noise.py): every frame is encoded under --noise-draws independent noise draws,
 and each training sample picks one at random. Checks use draw 0. --no-camera-noise turns it off.
 
@@ -39,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.camera_noise import add_camera_noise_torch  # noqa: E402
 from env.stain import StainConfig, removal_fraction  # noqa: E402
 from env.task import LAMBDA_FORCE, TAU_RANGE, nominal_force, oracle_depth, predicted_unsafe  # noqa: E402
-from learning.data import frame_cache, split_episodes  # noqa: E402
+from learning.data import episode_schedules, frame_cache, split_episodes  # noqa: E402
 from learning.models import ImageEncoder, MaskDecoder  # noqa: E402
 from learning.world_model import (DEPTH_GRID, HMAX, LatentStats, LatentWorldModel, plan_depth,  # noqa: E402
                                   predict_removal_grid, read_removal, stain_amount)
@@ -190,6 +197,8 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-camera-noise", action="store_true", help="noise-free renders (as before)")
     ap.add_argument("--noise-draws", type=int, default=4, help="camera-noise draws per frame")
+    ap.add_argument("--exclude-schedules", nargs="*", default=["near_oracle"],
+                    help="data-collection schedules left out of training (they choose depths from the hidden tau)")
     args = ap.parse_args()
     noise = not args.no_camera_noise
     torch.manual_seed(args.seed)
@@ -210,7 +219,12 @@ def main() -> None:
     r_err = (pairs.r_read[0].numpy() - cache["pair_removed"]).__abs__().mean()
     print(f"Camera noise: {'on, ' + str(args.noise_draws) + ' draws per frame' if noise else 'off'}")
     print(f"Removed fraction read from the images (history feature): MAE {r_err:.3f} vs. simulator truth")
-    train_p = np.nonzero(np.isin(cache["pair_episode"], train_ep))[0]
+    schedules = episode_schedules(args.data)
+    excluded = [e for e in train_ep if schedules[e] in set(args.exclude_schedules)]
+    train_p = np.nonzero(np.isin(cache["pair_episode"], np.setdiff1d(train_ep, excluded)))[0]
+    print("Training episodes by schedule: " + ", ".join(f"{s} {int(np.sum(schedules[train_ep] == s))}"
+                                                        for s in np.unique(schedules[train_ep]))
+          + f"; excluded from training: {len(excluded)} ({', '.join(args.exclude_schedules) or 'none'})")
     val_p = np.nonzero(np.isin(cache["pair_episode"], val_ep))[0]
     print(f"{len(cache['pair_before'])} wipes ({len(train_p)} train / {len(val_p)} val) from {n_ep} episodes; "
           f"device: {device}")

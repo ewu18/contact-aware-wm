@@ -169,6 +169,16 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   (a few pixels by one gray level), yet D kept deepening with tau_B like the oracle while Bayes levels
   off at 2.3 cm. D was reading sub-gray-level differences of the noise-free renders. Fix: camera noise.
 
+- **Confounding by the logging policy (found after adding the outcome head).** With camera noise and the
+  outcome head, check 3 of `scripts/train_world_model.py` still showed optimistic first-wipe
+  predictions (D: r(1.5 cm) = 0.78 against 0.59 expected under the prior; planned depth 1.72 cm instead
+  of 2.10 cm). Cause: the near_oracle data-collection schedule chooses its depth from the hidden tau,
+  so at a given depth its wipes succeed more often than wipes on a table of unknown tau. In the
+  development data, 40 % of first wipes near 1.5 cm come from that schedule, and the success rate
+  there is 0.75 with it and 0.63 without it (prior expectation 0.59). World models are now trained on
+  the increasing and random schedules only (`--exclude-schedules`, default `near_oracle`). The policies
+  are unaffected: they are trained on oracle-relabeled actions.
+
 ## Order of work
 
 1. Toy (non-image) check: scalar version of world model + history and of the policy, using the
