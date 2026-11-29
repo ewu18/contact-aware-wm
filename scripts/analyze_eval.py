@@ -40,6 +40,21 @@ def main() -> None:
         print(f"{NAMES[s]:<9} {np.mean([r['score'] for r in sub]):>7.3f} {cleaned:>14.3f} {cost:>11.3f} "
               f"{100 * first.mean():>9.2f} cm   {100 * orc.mean():>6.2f} cm")
 
+    # Paired differences: every setting plays the same tables, so compare table by table.
+    by = {s: {round(r["tau"], 9): r["score"] for r in results if r["setting"] == s} for s in settings}
+    pairs = [("D", "C"), ("Ddec", "C"), ("D", "G"), ("Ddec", "G"), ("D", "I"), ("Ddec", "I"), ("Ddec", "D"),
+             ("A", "B"), ("B", "D")]
+    shown = [(a, b) for a, b in pairs if a in by and b in by]
+    if shown:
+        print("\nPaired score differences (same tables): mean, standard error, and share of tables where the first "
+              "is better")
+        for a, b in shown:
+            keys = sorted(set(by[a]) & set(by[b]))
+            diff = np.array([by[a][k] - by[b][k] for k in keys])
+            se = diff.std(ddof=1) / np.sqrt(len(diff))
+            print(f"  {NAMES[a]:<9} - {NAMES[b]:<9} {diff.mean():>+7.3f} +- {se:.3f}  (z = {diff.mean() / se:>+5.1f}; "
+                  f"better on {np.mean(diff > 1e-9):.2f}, worse on {np.mean(diff < -1e-9):.2f} of {len(diff)} tables)")
+
     print(f"\nPer stain: wipes used / share of stains cleaned (< {100 * CLEAN_THRESHOLD:.0f} % left) by the first "
           f"wipe / cleaned fraction")
     print(f"{'setting':<9} " + " ".join(f"{f'stain {k + 1}':>26}" for k in range(3)))

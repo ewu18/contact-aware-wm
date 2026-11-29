@@ -115,15 +115,21 @@ def summarize(results, settings, out: Path) -> None:
     print("(+- = standard error of the mean score)")
 
     ke1 = [r for r in results if r["kind"] == "ke1"]
+    ke1_mean = {}
     if ke1:
-        print(f"\nKey experiment 1: first wipe forced to {100 * KE1_D1:.0f} cm; second depth d2 (cm) vs. tau_B")
-        print(f"{'setting':<8} | " + " ".join(f"{f'{t} N':>6}" for t in KE1_TAUS))
-        r1 = {r["tau"]: r["r1"] for r in ke1}
-        print(f"{'r(d1)':<8} | " + " ".join(f"{r1.get(t, np.nan):>6.2f}" for t in KE1_TAUS))
+        reps = len([r for r in ke1 if r["setting"] == ke1[0]["setting"] and r["tau"] == ke1[0]["tau"]])
+        print(f"\nKey experiment 1: first wipe forced to {100 * KE1_D1:.0f} cm; second depth d2 (cm) vs. tau_B "
+              f"(mean over {reps} stain(s); +- = standard error)")
+        print(f"{'setting':<8} | " + " ".join(f"{f'{t} N':>11}" for t in KE1_TAUS))
+        r1 = [np.mean([r["r1"] for r in ke1 if r["tau"] == t]) for t in KE1_TAUS]
+        print(f"{'r(d1)':<8} | " + " ".join(f"{x:>11.3f}" for x in r1))
         for s in settings:
-            row = {r["tau"]: r["d2"] for r in ke1 if r["setting"] == s}
-            if row:
-                print(f"{names.get(s, s):<8} | " + " ".join(f"{100 * row[t]:>6.2f}" for t in KE1_TAUS))
+            vals = [100 * np.array([r["d2"] for r in ke1 if r["setting"] == s and r["tau"] == t]) for t in KE1_TAUS]
+            if all(len(v) for v in vals):
+                ke1_mean[s] = [v.mean() for v in vals]
+                print(f"{names.get(s, s):<8} | " + " ".join(
+                    f"{v.mean():>6.2f}" + (f" {v.std(ddof=1) / np.sqrt(len(v)):>4.2f}" if len(v) > 1 else " " * 5)
+                    for v in vals))
 
     print("\nKey experiment 2: first depth on the second stain vs. tau (correlation, error vs. oracle)")
     from env.task import oracle_depth
@@ -143,9 +149,8 @@ def summarize(results, settings, out: Path) -> None:
         fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
         styles = {"C": "o--", "D": "o-", "Ddec": "s--", "E": "k-", "G": "^:", "H": "v:", "I": "k:"}
         for s in settings:
-            row = sorted((r["tau"], r["d2"]) for r in ke1 if r["setting"] == s)
-            if row:
-                axes[0].plot([x for x, _ in row], [100 * y for _, y in row], styles.get(s, "o-"), label=names.get(s, s))
+            if s in ke1_mean:
+                axes[0].plot(KE1_TAUS, ke1_mean[s], styles.get(s, "o-"), label=names.get(s, s))
             sub = [r for r in eps if r["setting"] == s and r["first_depth_stain2"] is not None]
             if sub and s in ("C", "D", "I", "E"):
                 axes[1].scatter([r["tau"] for r in sub], [100 * r["first_depth_stain2"] for r in sub], s=10,
@@ -179,16 +184,19 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--out", default="runs/eval")
     ap.add_argument("--no-camera-noise", action="store_true", help="noise-free images (as in the first evaluation)")
+    ap.add_argument("--ke1-repeats", type=int, default=1, help="stains per tau_B in key experiment 1")
+    ap.add_argument("--only-ke1", action="store_true", help="run key experiment 1 only")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
     rng = np.random.default_rng(TEST_SEED)
     tables = [(float(rng.uniform(*TAU_RANGE)), [int(x) for x in rng.integers(0, 2**31 - 1, 3)]) for _ in range(args.tables)]
-    jobs = [("episode", s, tau, seeds) for s in args.settings for tau, seeds in tables]
-    jobs += [("ke1", s, float(t), [KE1_STAIN_SEED]) for s in args.settings for t in KE1_TAUS]
-    print(f"{len(jobs)} jobs ({args.tables} tables x {len(args.settings)} settings + key experiment 1) "
-          f"on {args.workers} workers")
+    jobs = [] if args.only_ke1 else [("episode", s, tau, seeds) for s in args.settings for tau, seeds in tables]
+    jobs += [("ke1", s, float(t), [KE1_STAIN_SEED + k]) for s in args.settings for t in KE1_TAUS
+             for k in range(args.ke1_repeats)]
+    print(f"{len(jobs)} jobs ({0 if args.only_ke1 else args.tables} tables x {len(args.settings)} settings + key "
+          f"experiment 1 with {args.ke1_repeats} stain(s) per tau_B) on {args.workers} workers")
     t0 = time.perf_counter()
     results = []
     with ProcessPoolExecutor(max_workers=args.workers, initializer=_init,

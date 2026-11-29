@@ -207,6 +207,14 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   data aggregation. `scripts/collect_on_policy.py` lets D choose the depths (with exploration noise),
   and `train_world_model.py --extra-data` adds those episodes to training. D's choices depend only on
   what it observes, so this data is not confounded.
+- **Fourth evaluation, after one round of data aggregation** (600 on-policy episodes): C -0.56 (0.20),
+  D 0.27 (0.08), D decode 0.43 (0.08), G 0.06, Bayes (greedy) 0.37, E 0.88. D's closed-loop regret
+  against Bayes fell to 0.000 / 0.034 / 0.013 / 0.037 (no history / after failure / new stain after a
+  failure / new stain after one-wipe successes), from 0.013 / 0.129 / 0.102 / 0.062. The memory effect
+  (D - C) is large again. D decode scores above the Bayes reference because that reference is greedy
+  in `J`, which ignores the stopping rule (see the next point): the decode planner errs deep on new
+  stains (one-wipe success 89 % / 95 % on stains 2 / 3, Bayes 79 % / 91 %), which the stopping rule
+  rewards. The Bayes reference is therefore "Bayes-greedy", not an upper bound for the episode score.
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
