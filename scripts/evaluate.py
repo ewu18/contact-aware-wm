@@ -1,0 +1,199 @@
+"""Closed-loop evaluation in the MuJoCo environment.
+
+Every setting plays the same test tables (hidden tau, three stains each) making its own decisions, and
+the key experiments are run in the simulator:
+
+  episodes   episode_score, cleaned fraction per stain, wipes, total force, unsafe wipes.
+  key exp 1  on tables with tau_B = 10..16 N and one fixed stain, the first wipe is forced to d1 = 1 cm
+             (it removes almost nothing, so the image is unchanged); record the setting's second depth d2.
+  key exp 2  from the episodes: the depth each setting uses for its first wipe on the second stain.
+
+Settings (see learning/deciders.py):
+  C, D   world model + planner, without / with history (runs/wm_C/wm.pt, runs/wm_D/wm.pt)
+  E      oracle (knows tau)          G  probe-and-deepen rule
+  H      fixed deep wipe             I  Bayes-optimal (true response model, posterior over tau)
+The shared stopping rule (stain below 10 %) is applied by the environment for every setting.
+
+Usage:
+    python scripts/evaluate.py --tables 100                     # all settings, workers = CPU count - 2
+    python scripts/evaluate.py --tables 20 --settings C D E I   # quicker
+"""
+import argparse
+import json
+import os
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from env.task import F_MAX, LAMBDA_FORCE, TAU_RANGE, episode_score  # noqa: E402
+
+TEST_SEED = 20261129          # test tables never overlap the training seeds (those use seed 0)
+KE1_TAUS = list(range(10, 17))
+KE1_D1 = 0.010
+KE1_STAIN_SEED = 7
+_W = {}                       # per-worker state
+
+
+def _init(args_dict):
+    import torch
+    torch.set_num_threads(1)
+    from env.wipe_env import WipeEnv
+    _W["env"] = WipeEnv()
+    _W["args"] = args_dict
+    _W["deciders"] = {}
+
+
+def _decider(setting: str, tau: float):
+    from learning import deciders as D
+    a = _W["args"]
+    if setting in ("C", "D"):
+        if setting not in _W["deciders"]:
+            _W["deciders"][setting] = D.WorldModelDecider(str(Path(a["wm_dir"]) / f"wm_{setting}" / "wm.pt"), a["encoder"])
+        return _W["deciders"][setting]
+    if setting == "E":
+        return D.OracleDecider(tau)
+    if setting == "G":
+        return D.ProbeDeepenDecider()
+    if setting == "H":
+        return D.FixedDeepDecider()
+    if setting == "I":
+        return D.BayesDecider()
+    raise ValueError(setting)
+
+
+def run_job(job):
+    from env.dataset import run_episode
+    kind, setting, tau, stain_seeds = job
+    env = _W["env"]
+    decide = _decider(setting, tau)
+    if kind == "episode":
+        ep = run_episode(env, tau, stain_seeds, decide)
+        rec = ep["records"]
+        first_on_stain2 = next((r["depth"] for r in rec if r["stain_index"] == 1), None)
+        total_force = float(sum(r["mean_force"] for r in rec))
+        return {"kind": kind, "setting": setting, "tau": tau, "cleaned": [float(c) for c in ep["cleaned"]],
+                "depths": [r["depth"] for r in rec], "stain_index": [r["stain_index"] for r in rec],
+                "total_force": total_force, "unsafe": int(sum(r["max_avg_force"] > F_MAX for r in rec)),
+                "score": episode_score(ep["cleaned"], total_force), "first_depth_stain2": first_on_stain2}
+    # key experiment 1: forced first wipe d1, then the setting's choice
+    image = env.reset(tau=tau, stain_seed=stain_seeds[0])
+    image_after, info = env.step(KE1_D1)
+    record = {"image_before": image, "image_after": image_after, "depth": KE1_D1, "stain_index": 0,
+              "removed_fraction": info["removed_fraction"]}
+    d2 = float(decide({"image": image_after, "history": [record], "stain_index": 0, "wipe_in_stain": 1}))
+    return {"kind": kind, "setting": setting, "tau": tau, "d2": d2, "r1": info["removed_fraction"]}
+
+
+def summarize(results, settings, out: Path) -> None:
+    eps = [r for r in results if r["kind"] == "episode"]
+    print(f"\nEpisodes ({len({r['tau'] for r in eps})} test tables, 3 stains each); "
+          f"score = stains cleaned - {LAMBDA_FORCE} * total force (max 3)")
+    print(f"{'setting':<8} {'score':>7} {'+-':>5} {'cleaned/stain':>14} {'wipes':>6} {'total force':>12} {'unsafe':>7}")
+    names = {"C": "C WM", "D": "D WM+h", "E": "E oracle", "G": "G probe", "H": "H deep", "I": "I Bayes"}
+    for s in settings:
+        sub = [r for r in eps if r["setting"] == s]
+        if not sub:
+            continue
+        sc = np.array([r["score"] for r in sub])
+        print(f"{names.get(s, s):<8} {sc.mean():>7.3f} {sc.std() / np.sqrt(len(sc)):>5.2f} "
+              f"{np.mean([np.mean(r['cleaned']) for r in sub]):>14.3f} {np.mean([len(r['depths']) for r in sub]):>6.2f} "
+              f"{np.mean([r['total_force'] for r in sub]):>10.1f} N "
+              f"{sum(r['unsafe'] for r in sub) / max(1, sum(len(r['depths']) for r in sub)):>7.3f}")
+    print("(+- = standard error of the mean score)")
+
+    ke1 = [r for r in results if r["kind"] == "ke1"]
+    if ke1:
+        print(f"\nKey experiment 1: first wipe forced to {100 * KE1_D1:.0f} cm; second depth d2 (cm) vs. tau_B")
+        print(f"{'setting':<8} | " + " ".join(f"{f'{t} N':>6}" for t in KE1_TAUS))
+        r1 = {r["tau"]: r["r1"] for r in ke1}
+        print(f"{'r(d1)':<8} | " + " ".join(f"{r1.get(t, np.nan):>6.2f}" for t in KE1_TAUS))
+        for s in settings:
+            row = {r["tau"]: r["d2"] for r in ke1 if r["setting"] == s}
+            if row:
+                print(f"{names.get(s, s):<8} | " + " ".join(f"{100 * row[t]:>6.2f}" for t in KE1_TAUS))
+
+    print("\nKey experiment 2: first depth on the second stain vs. tau (correlation, error vs. oracle)")
+    from env.task import oracle_depth
+    for s in settings:
+        sub = [r for r in eps if r["setting"] == s and r["first_depth_stain2"] is not None]
+        if len(sub) > 2:
+            t = np.array([r["tau"] for r in sub])
+            d = np.array([r["first_depth_stain2"] for r in sub])
+            corr = np.corrcoef(d, t)[0, 1] if d.std() > 0 else 0.0
+            err = np.mean(np.abs(d - np.array([oracle_depth(x) for x in t])))
+            print(f"  {names.get(s, s):<8} corr {corr:>6.3f}, mean |d - oracle| {100 * err:.2f} cm ({len(sub)} tables)")
+
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
+        styles = {"C": "o--", "D": "o-", "E": "k-", "G": "^:", "H": "v:", "I": "k:"}
+        for s in settings:
+            row = sorted((r["tau"], r["d2"]) for r in ke1 if r["setting"] == s)
+            if row:
+                axes[0].plot([x for x, _ in row], [100 * y for _, y in row], styles.get(s, "o-"), label=names.get(s, s))
+            sub = [r for r in eps if r["setting"] == s and r["first_depth_stain2"] is not None]
+            if sub and s in ("C", "D", "I", "E"):
+                axes[1].scatter([r["tau"] for r in sub], [100 * r["first_depth_stain2"] for r in sub], s=10,
+                                label=names.get(s, s), alpha=0.7)
+            sub = [r for r in eps if r["setting"] == s]
+            if sub:
+                bins = np.linspace(*TAU_RANGE, 5)
+                t = np.array([r["tau"] for r in sub])
+                sc = np.array([r["score"] for r in sub])
+                mid = 0.5 * (bins[1:] + bins[:-1])
+                axes[2].plot(mid, [sc[(t >= a) & (t < b)].mean() if ((t >= a) & (t < b)).any() else np.nan
+                                   for a, b in zip(bins[:-1], bins[1:])], styles.get(s, "o-"), label=names.get(s, s))
+        axes[0].set(xlabel="tau_B (N)", ylabel="d2 (cm)", title="Key exp. 1: first wipe 1 cm changed nothing")
+        axes[1].set(xlabel="tau (N)", ylabel="depth (cm)", title="Key exp. 2: first wipe on the 2nd stain")
+        axes[2].set(xlabel="tau (N)", ylabel="episode score", title="Score by tau")
+        for ax in axes:
+            ax.legend(fontsize=7)
+        fig.tight_layout()
+        fig.savefig(out / "evaluation.png", dpi=100)
+        print(f"\nSaved {out / 'evaluation.png'} and {out / 'results.json'}")
+    except ImportError:
+        pass
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tables", type=int, default=100)
+    ap.add_argument("--settings", nargs="+", default=["C", "D", "E", "G", "H", "I"])
+    ap.add_argument("--wm-dir", default="runs")
+    ap.add_argument("--encoder", default="runs/encoder/encoder.pt")
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    ap.add_argument("--out", default="runs/eval")
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    rng = np.random.default_rng(TEST_SEED)
+    tables = [(float(rng.uniform(*TAU_RANGE)), [int(x) for x in rng.integers(0, 2**31 - 1, 3)]) for _ in range(args.tables)]
+    jobs = [("episode", s, tau, seeds) for s in args.settings for tau, seeds in tables]
+    jobs += [("ke1", s, float(t), [KE1_STAIN_SEED]) for s in args.settings for t in KE1_TAUS]
+    print(f"{len(jobs)} jobs ({args.tables} tables x {len(args.settings)} settings + key experiment 1) "
+          f"on {args.workers} workers")
+    t0 = time.perf_counter()
+    results = []
+    with ProcessPoolExecutor(max_workers=args.workers, initializer=_init,
+                             initargs=({"wm_dir": args.wm_dir, "encoder": args.encoder},)) as pool:
+        futures = [pool.submit(run_job, j) for j in jobs]
+        for k, f in enumerate(as_completed(futures), 1):
+            results.append(f.result())
+            if k % max(1, len(jobs) // 20) == 0 or k == len(jobs):
+                el = time.perf_counter() - t0
+                print(f"  {k}/{len(jobs)} jobs, {el / 60:.1f} min elapsed, ~{el / k * (len(jobs) - k) / 60:.1f} min left",
+                      flush=True)
+    with open(out / "results.json", "w") as fh:
+        json.dump(results, fh)
+    summarize(results, args.settings, out)
+
+
+if __name__ == "__main__":
+    main()
