@@ -30,7 +30,7 @@ from env.task import CLEAN_THRESHOLD, nominal_force  # noqa: E402
 from learning.world_model import DEPTH_GRID  # noqa: E402
 
 GROUPS = ("no history", "after failure", "new stain, failures seen", "new stain, only successes")
-NAMES = {"C": "C WM", "D": "D WM+h", "Ddec": "D decode", "E": "E oracle", "G": "G probe", "H": "H deep",
+NAMES = {"A": "A DP", "B": "B DP+h", "Amean": "A mean16", "Bmean": "B mean16", "C": "C WM", "D": "D WM+h", "Ddec": "D decode", "E": "E oracle", "G": "G probe", "H": "H deep",
          "I": "I Bayes"}
 
 
@@ -45,7 +45,7 @@ def grid_index(depth: float) -> int:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default="runs/eval/results.json")
-    ap.add_argument("--settings", nargs="*", default=["C", "D", "Ddec", "G", "I"])
+    ap.add_argument("--settings", nargs="*", default=["A", "B", "Amean", "Bmean", "C", "D", "Ddec", "G", "I"])
     args = ap.parse_args()
     results = json.loads(Path(args.results).read_text())
     episodes = [r for r in results if r["kind"] == "episode"]
@@ -75,6 +75,8 @@ def main() -> None:
                 last_on_stain = k + 1 == len(depths) or stains[k + 1] != st
                 if last_on_stain and not (stains[:k + 1].count(st) == 1 and finished):
                     cleaned_in_one = False
+        if not any(rows.values()):
+            continue
         for g in GROUPS:
             if not rows[g]:
                 continue

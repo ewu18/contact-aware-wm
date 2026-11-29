@@ -10,7 +10,9 @@ the key experiments are run in the simulator:
 
 Settings (see learning/deciders.py):
   C, D   world model + planner, without / with history (runs/wm_C/wm.pt, runs/wm_D/wm.pt)
-  Ddec   D with the old planner that reads r from the decoded predicted latent (ablation, not default)
+  Ddec   D with the old planner that reads r from the decoded predicted latent
+  A, B   Diffusion Policy without / with history, one sample per decision (runs/policy_A, runs/policy_B)
+  Amean, Bmean   the same policies, mean of 16 samples per decision
   E      oracle (knows tau)          G  probe-and-deepen rule
   H      fixed deep wipe             I  Bayes-optimal (true response model, posterior over tau)
 The shared stopping rule (stain below 10 %) is applied by the environment for every setting.
@@ -30,6 +32,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
+import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.camera_noise import NoisyCameraEnv  # noqa: E402
@@ -59,6 +62,11 @@ def _decider(setting: str, tau: float):
             _W["deciders"][setting] = D.WorldModelDecider(str(Path(a["wm_dir"]) / f"wm_{setting[0]}" / "wm.pt"),
                                                           a["encoder"], planner="decode" if setting == "Ddec" else None)
         return _W["deciders"][setting]
+    if setting in ("A", "B", "Amean", "Bmean"):
+        if setting not in _W["deciders"]:
+            _W["deciders"][setting] = D.PolicyDecider(str(Path(a["wm_dir"]) / f"policy_{setting[0]}" / "policy.pt"),
+                                                      a["encoder"], mode="mean" if setting.endswith("mean") else "sample")
+        return _W["deciders"][setting]
     if setting == "E":
         return D.OracleDecider(tau)
     if setting == "G":
@@ -77,6 +85,7 @@ def run_job(job):
     if _W["args"]["camera_noise"]:
         env = NoisyCameraEnv(env, np.random.default_rng([TEST_SEED, int(round(tau * 1e6)), *stain_seeds,
                                                          0 if kind == "episode" else 1]))
+    torch.manual_seed(int(round(tau * 1e6)) % 2**31 + (0 if kind == "episode" else 1))   # policy sampling
     decide = _decider(setting, tau)
     if kind == "episode":
         ep = run_episode(env, tau, stain_seeds, decide)
@@ -101,7 +110,8 @@ def summarize(results, settings, out: Path) -> None:
     print(f"\nEpisodes ({len({r['tau'] for r in eps})} test tables, 3 stains each); "
           f"score = stains cleaned - {LAMBDA_FORCE} * total force (max 3)")
     print(f"{'setting':<8} {'score':>7} {'+-':>5} {'cleaned/stain':>14} {'wipes':>6} {'total force':>12} {'unsafe':>7}")
-    names = {"C": "C WM", "D": "D WM+h", "Ddec": "D decode", "E": "E oracle", "G": "G probe", "H": "H deep",
+    names = {"A": "A DP", "B": "B DP+h", "Amean": "A mean16", "Bmean": "B mean16", "C": "C WM", "D": "D WM+h",
+             "Ddec": "D decode", "E": "E oracle", "G": "G probe", "H": "H deep",
              "I": "I Bayes"}
     for s in settings:
         sub = [r for r in eps if r["setting"] == s]
@@ -147,7 +157,7 @@ def summarize(results, settings, out: Path) -> None:
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
-        styles = {"C": "o--", "D": "o-", "Ddec": "s--", "E": "k-", "G": "^:", "H": "v:", "I": "k:"}
+        styles = {"A": "x--", "B": "x-", "Amean": "+--", "Bmean": "+-", "C": "o--", "D": "o-", "Ddec": "s--", "E": "k-", "G": "^:", "H": "v:", "I": "k:"}
         for s in settings:
             if s in ke1_mean:
                 axes[0].plot(KE1_TAUS, ke1_mean[s], styles.get(s, "o-"), label=names.get(s, s))

@@ -49,25 +49,61 @@ class WorldModelDecider:
         return self.stats.norm(self.enc(x))
 
     @torch.no_grad()
+    def _history(self, ctx: dict, latent_dim: int) -> dict:
+        """History tensors (batch of 1) from the episode's past wipes: images and depths only."""
+        past = ctx["history"][-HMAX:]
+        d = torch.zeros(1, HMAX, 1, device=self.device)
+        zb = torch.zeros(1, HMAX, latent_dim, device=self.device)
+        za = torch.zeros_like(zb)
+        r = torch.zeros(1, HMAX, 1, device=self.device)
+        mask = torch.zeros(1, HMAX, device=self.device)
+        if past:
+            n = len(past)
+            zb[0, :n] = self._z([p["image_before"] for p in past])
+            za[0, :n] = self._z([p["image_after"] for p in past])
+            d[0, :n, 0] = torch.tensor([p["depth"] for p in past], dtype=torch.float32, device=self.device)
+            r[0, :n, 0] = read_removal(self.dec, self.stats, zb[0, :n], za[0, :n])
+            mask[0, :n] = 1.0
+        return {"d": d, "zb": zb, "za": za, "r": r, "mask": mask}
+
+    @torch.no_grad()
     def __call__(self, ctx: dict) -> float:
         z = self._z([ctx["image"]])
-        hist = None
-        if self.wm.history:
-            past = ctx["history"][-HMAX:]
-            d = torch.zeros(1, HMAX, 1, device=self.device)
-            zb = torch.zeros(1, HMAX, z.shape[1], device=self.device)
-            za = torch.zeros_like(zb)
-            r = torch.zeros(1, HMAX, 1, device=self.device)
-            mask = torch.zeros(1, HMAX, device=self.device)
-            if past:
-                n = len(past)
-                zb[0, :n] = self._z([p["image_before"] for p in past])
-                za[0, :n] = self._z([p["image_after"] for p in past])
-                d[0, :n, 0] = torch.tensor([p["depth"] for p in past], dtype=torch.float32, device=self.device)
-                r[0, :n, 0] = read_removal(self.dec, self.stats, zb[0, :n], za[0, :n])
-                mask[0, :n] = 1.0
-            hist = {"d": d, "zb": zb, "za": za, "r": r, "mask": mask}
+        hist = self._history(ctx, z.shape[1]) if self.wm.history else None
         return plan_depth(self.wm, self.dec, z, self.stats, hist, self.planner)[0]
+
+
+class PolicyDecider(WorldModelDecider):
+    """A or B: Diffusion Policy on the same frozen encoder and history features. Sees only images and depths.
+
+    mode "sample": one sample from the policy (standard Diffusion Policy); "mean": mean of n_samples.
+    The depth is clipped to [0.05 cm, deepest predicted-safe depth].
+    """
+
+    def __init__(self, policy_path: str, encoder_path: str, mode: str = "sample", n_samples: int = 16,
+                 device: str = "cpu"):
+        from learning.policy import DiffusionPolicy
+        self.device = torch.device(device)
+        ck = torch.load(policy_path, map_location=self.device, weights_only=False)
+        enc_ck = torch.load(encoder_path, map_location=self.device, weights_only=False)
+        self.enc, self.dec = ImageEncoder().to(self.device), MaskDecoder().to(self.device)
+        self.enc.load_state_dict(enc_ck["encoder"])
+        self.dec.load_state_dict(enc_ck["decoder"])
+        self.pol = DiffusionPolicy(history=ck["history"], sees_latent=ck.get("sees_latent", False)).to(self.device)
+        self.pol.load_state_dict(ck["model"])
+        for m in (self.enc, self.dec, self.pol):
+            m.eval()
+        self.stats = LatentStats(ck["mean"].to(self.device), ck["std"].to(self.device))
+        self.mode, self.n = mode, (1 if mode == "sample" else n_samples)
+        safe = DEPTH_GRID[~predicted_unsafe(DEPTH_GRID)]
+        self.d_min, self.d_max = float(DEPTH_GRID[0]), float(safe.max())
+
+    @torch.no_grad()
+    def __call__(self, ctx: dict) -> float:
+        z = self._z([ctx["image"]])
+        hist = self._history(ctx, z.shape[1]) if self.pol.history else None
+        d = self.pol.sample(z, hist, n=self.n)[0].mean().item()
+        return float(np.clip(d, self.d_min, self.d_max))
 
 
 class OracleDecider:

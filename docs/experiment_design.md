@@ -226,6 +226,16 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   levels; exposure jitter is a global gain that the stain / background ratio cancels. The Bayes
   reference reads the outcome with noise 0.03 and cannot. A real camera (uneven, changing lighting;
   registration jitter) would likely hide it; testing that is a robustness extension.
+- **Diffusion Policies A and B (decided 2026-11-29).** DDPM over the normalized depth (50 steps, cosine
+  schedule; MLP denoiser), on the same frozen encoder and, for B, the same history features as D. Labels:
+  the oracle depth of the table (oracle relabeling, as agreed). Without tau, imitation learns the
+  distribution of the oracle depth given what the policy sees: the prior over tables for A, the posterior
+  for B, so one sample is a posterior-sample decision. Evaluated both ways: one sample per decision
+  (standard Diffusion Policy; settings A, B) and the mean of 16 samples (Amean, Bmean). Like the world
+  model's outcome head, the policies condition on the history only, not the current latent (memorization
+  of training tables; the oracle label depends on nothing else in the image); `--sees-latent` is the
+  ablation. Training data: the same as the world models (no near_oracle episodes, whose logged depths
+  carry tau and would be copied by a history policy; plus the on-policy episodes).
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);

@@ -18,8 +18,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.task import CLEAN_THRESHOLD, LAMBDA_FORCE, oracle_depth  # noqa: E402
 
-NAMES = {"A": "A DP", "B": "B DP+h", "C": "C WM", "D": "D WM+h", "Ddec": "D decode", "E": "E oracle",
-         "G": "G probe", "H": "H deep", "I": "I Bayes"}
+NAMES = {"A": "A DP", "B": "B DP+h", "Amean": "A mean16", "Bmean": "B mean16", "C": "C WM", "D": "D WM+h",
+         "Ddec": "D decode", "E": "E oracle", "G": "G probe", "H": "H deep", "I": "I Bayes"}
 
 
 def main() -> None:
@@ -43,7 +43,8 @@ def main() -> None:
     # Paired differences: every setting plays the same tables, so compare table by table.
     by = {s: {round(r["tau"], 9): r["score"] for r in results if r["setting"] == s} for s in settings}
     pairs = [("D", "C"), ("Ddec", "C"), ("D", "G"), ("Ddec", "G"), ("D", "I"), ("Ddec", "I"), ("Ddec", "D"),
-             ("A", "B"), ("B", "D")]
+             ("B", "A"), ("Bmean", "Amean"), ("B", "C"), ("Bmean", "C"), ("D", "B"), ("D", "Bmean"),
+             ("Ddec", "Bmean"), ("Bmean", "I"), ("Bmean", "B")]
     shown = [(a, b) for a, b in pairs if a in by and b in by]
     if shown:
         print("\nPaired score differences (same tables): mean, standard error, and share of tables where the first "

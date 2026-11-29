@@ -63,11 +63,13 @@ print(info["removed_fraction"], info["mean_force"])
 | `scripts/check_*.py` | One check per build step; together they form the regression test suite |
 | `learning/data.py`, `learning/models.py` | Frame cache with pixel-aligned stain masks; shared image encoder and stain-mask decoder |
 | `scripts/train_encoder.py` | Trains the encoder + mask decoder and checks that the latent reads the action outcome |
+| `learning/policy.py` | Diffusion Policy (DDPM over the depth) with the same encoder and history features as world model D |
 | `learning/world_model.py` | History encoder, latent world model with an outcome head, and the depth planner |
 | `scripts/train_world_model.py` | Trains world models C (no history) and D (with history); offline checks of outcome prediction and planned depths |
 | `learning/deciders.py` | Deciders for closed-loop evaluation: world model + planner (C, D) and the reference points (oracle, Bayes-optimal, probe-and-deepen, fixed deep) |
 | `scripts/evaluate.py` | Closed-loop evaluation in MuJoCo on held-out tables, plus the two key experiments |
 | `scripts/check_calibration.py` | Offline check of the world models against the Bayes-optimal reference: prediction bias near the decision, planned depth, and regret, by history type |
+| `scripts/train_policy.py` | Trains Diffusion Policies A (no history) and B (with history) on oracle-relabeled depths |
 | `scripts/collect_on_policy.py` | Collects episodes with world model D choosing the depths (plus exploration), for data aggregation |
 | `scripts/closed_loop_regret.py` | Replays the evaluation episodes and judges each closed-loop decision against the Bayes choice for the same history |
 | `scripts/analyze_eval.py` | Breaks the evaluation results down: score into cleaning and force cost, per stain, and by tau |
