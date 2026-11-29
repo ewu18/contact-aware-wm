@@ -9,6 +9,10 @@ Frame cache (one .npz per dataset directory, rebuilt when the set of episode fil
     pair_depth    (P,) float32          commanded depth of the wipe (m)
     pair_removed  (P,) float32          true fraction of the stain removed by the wipe
     pair_episode  (P,) int32
+    pair_tau      (P,) float32            hidden threshold of the episode, privileged (analysis only)
+    pair_stain    (P,) int16              which stain of the episode the wipe was on
+Pairs are stored in wipe order within each episode, so the history of pair p is every earlier pair
+with the same pair_episode.
 
 The mask is the stain grid resampled into image coordinates with the same homography that paints the
 stain (env/render.py), so it is pixel-aligned with the image. It is supervision only: models never see
@@ -41,7 +45,7 @@ def frame_cache(data_dir: str | Path, menagerie_dir: str = "mujoco_menagerie") -
     files = sorted(data_dir.glob("episode_*.npz"))
     if not files:
         raise FileNotFoundError(f"no episode files in {data_dir}")
-    key = zlib.crc32("|".join(f.name for f in files).encode())
+    key = zlib.crc32(("v2|" + "|".join(f.name for f in files)).encode())  # bump "v2" when the format changes
     cache_path = data_dir / "frames_cache.npz"
     if cache_path.exists():
         with np.load(cache_path) as f:
@@ -50,7 +54,7 @@ def frame_cache(data_dir: str | Path, menagerie_dir: str = "mujoco_menagerie") -
 
     painter = None
     images, masks, episode = [], [], []
-    pb, pa, pd, pr, pe = [], [], [], [], []
+    pb, pa, pd, pr, pe, pt, ps = [], [], [], [], [], [], []
     for e, path in enumerate(files):
         ep = load_episode(path)
         if painter is None:
@@ -66,11 +70,14 @@ def frame_cache(data_dir: str | Path, menagerie_dir: str = "mujoco_menagerie") -
             pd.append(ep["depth"][w])
             pr.append(ep["removed_fraction"][w])
             pe.append(e)
+            pt.append(ep["tau"])
+            ps.append(ep["stain_index"][w])
     cache = {
         "images": np.stack(images), "masks": np.stack(masks), "episode": np.array(episode, dtype=np.int32),
         "pair_before": np.array(pb, dtype=np.int64), "pair_after": np.array(pa, dtype=np.int64),
         "pair_depth": np.array(pd, dtype=np.float32), "pair_removed": np.array(pr, dtype=np.float32),
-        "pair_episode": np.array(pe, dtype=np.int32), "key": np.int64(key),
+        "pair_episode": np.array(pe, dtype=np.int32), "pair_tau": np.array(pt, dtype=np.float32),
+        "pair_stain": np.array(ps, dtype=np.int16), "key": np.int64(key),
     }
     np.savez_compressed(cache_path, **cache)
     return cache

@@ -101,7 +101,8 @@ def main() -> None:
     iou = []
     for k in np.nonzero(stained)[0]:
         a, b = pred[k] > 0.5, true[k] > 0.5
-        iou.append((a & b).sum() / max((a | b).sum(), 1))
+        if b.sum() >= 20:  # skip faded stains whose true mask has (almost) no pixel above 0.5
+            iou.append((a & b).sum() / max((a | b).sum(), 1))
     vp = np.isin(cache["pair_episode"], val_ep)
     before = np.array([local[g] for g in cache["pair_before"][vp]])
     after = np.array([local[g] for g in cache["pair_after"][vp]])
@@ -109,7 +110,8 @@ def main() -> None:
     r_true = cache["pair_removed"][vp]
     r_img = 1.0 - amount_true[after] / np.maximum(amount_true[before], 1e-6)  # what a perfect decoder would read
     print("\nValidation (episodes never seen in training):")
-    print(f"  mask MAE {np.abs(pred - true).mean():.4f}; IoU of stain (> 0.5) {np.mean(iou):.3f}")
+    print(f"  mask MAE {np.abs(pred - true).mean():.4f}; IoU of stain (> 0.5) {np.mean(iou):.3f} "
+          f"over {len(iou)} frames with a dark stain")
     print(f"  remaining amount: median relative error {np.median(rel_amount_err):.3f}, "
           f"90th percentile {np.percentile(rel_amount_err, 90):.3f}")
     print(f"  removed fraction read from the latent vs. simulator truth over {vp.sum()} wipes: "

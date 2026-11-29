@@ -54,3 +54,21 @@ def is_unsafe(max_avg_force: float) -> bool:
 def episode_score(cleaned_per_stain, total_force: float) -> float:
     """Episode metric: sum of cleaned fractions over the stains minus lambda * total force (N)."""
     return float(sum(cleaned_per_stain)) - LAMBDA_FORCE * float(total_force)
+
+
+# Calibrated depth -> force relation of a full zig-zag wipe (linear fit to scripts/check_env.py). The robot
+# knows it from its own controller stiffness and pad calibration, so planners may use it; it is not force
+# sensing during the task. The 0.5 s peak force is about PEAK_MARGIN above the pass-averaged force.
+SLIDE_STIFFNESS = 726.5   # N/m
+SLIDE_OFFSET = 0.19       # N
+PEAK_MARGIN = 0.75        # N
+
+
+def nominal_force(depth):
+    """Calibrated pass-averaged force (N) of a wipe at depth (m); works on numbers and numpy arrays."""
+    return SLIDE_STIFFNESS * depth + SLIDE_OFFSET
+
+
+def predicted_unsafe(depth):
+    """True where the calibrated 0.5 s peak force of a wipe at this depth would exceed F_MAX."""
+    return nominal_force(depth) + PEAK_MARGIN > F_MAX

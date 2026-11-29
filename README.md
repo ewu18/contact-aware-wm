@@ -62,6 +62,9 @@ print(info["removed_fraction"], info["mean_force"])
 | `scripts/check_*.py` | One check per build step; together they form the regression test suite |
 | `learning/data.py`, `learning/models.py` | Frame cache with pixel-aligned stain masks; shared image encoder and stain-mask decoder |
 | `scripts/train_encoder.py` | Trains the encoder + mask decoder and checks that the latent reads the action outcome |
+| `learning/world_model.py` | History encoder, latent world model, and the depth planner |
+| `scripts/train_world_model.py` | Trains world models C (no history) and D (with history); offline checks of outcome prediction and planned depths |
+| `scripts/generate_fast_dataset.py` | Development only: same episode format from the measured response curve, without physics (seconds instead of hours) |
 | `experiments/toy_check.py` | Scalar (non-image) version of the 2 x 2 comparison, to validate the design |
 | `docs/experiment_design.md` | Central claim, the 2 x 2 comparison, reference points, metrics, key experiment, toy results |
 
@@ -117,6 +120,8 @@ command resumes an interrupted run.
 - [x] Steps 1–8: simulation environment and acceptance checks
 - [x] Data collection schedules and parallel dataset generation
 - [x] Small dataset (200 episodes) and a toy (non-image) check of the 2 x 2 design
-- [ ] Image encoder (code done; first run on a small dev set: outcome read from the latent with error 0.017)
-- [ ] World model, planner; Diffusion Policy baselines (with and without history)
+- [x] Image encoder: on 2000 episodes, outcome read from the latent with error 0.009 (correlation 0.999)
+- [ ] World models C and D + planner (code done; on 1000 fast development episodes D's outcome error with
+      history is 0.068 vs. 0.164 for C, and D's planned depth follows tau)
+- [ ] Diffusion Policy baselines (with and without history)
 - [ ] 2 x 2 comparison, reference baselines, key experiment (same image, different `tau`)
