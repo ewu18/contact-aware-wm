@@ -179,6 +179,22 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   the increasing and random schedules only (`--exclude-schedules`, default `near_oracle`). The policies
   are unaffected: they are trained on oracle-relabeled actions.
 
+- **Outcome head too smooth (found with `scripts/check_calibration.py`).** Second evaluation (camera
+  noise, outcome head, no near_oracle data): D -0.61, D with the decode planner -0.25, Bayes 0.37; D
+  lost on stains 2 and 3 (first-wipe success 40 % / 31 % vs. Bayes 79 % / 91 %). Without noise, even a
+  "failed" wipe (0.3 % vs. 0.02 % removed) revealed tau exactly, which inflated the first evaluation;
+  with noise a failure only bounds tau, and calibration under uncertainty decides. Against the Bayes
+  posterior given the same history, D's MLP head was right at the Bayes depth but too optimistic
+  0.3 cm shallower (+0.05 to +0.11, in every history group), so it planned too shallow; the real MuJoCo
+  removal matches the Bayes response curve (MAE 0.002), so the reference is not at fault. A plain MLP
+  smooths the steep step of removal vs. depth. The head now predicts a distribution over the depth the
+  wipe needs and reads the removal as its CDF: monotone in depth, exact for a sharp step, posterior-like
+  when uncertain.
+- **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
+  removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
+  0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
+  a penalty of 1.0 is too cautious (0.35). Would need the same change for every planner.
+
 ## Order of work
 
 1. Toy (non-image) check: scalar version of world model + history and of the policy, using the

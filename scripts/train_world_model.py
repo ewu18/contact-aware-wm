@@ -3,7 +3,8 @@
 Both use the frozen encoder and mask decoder from scripts/train_encoder.py. Training pairs are the logged
 wipes: (z_before, depth, history) -> z_after. Loss: BCE between the decoded predicted mask and the true
 mask after the wipe, plus a small MSE between predicted and encoded latents, plus BCE between the outcome
-head and the removed fraction read from the two images (vision only; see learning/world_model.py).
+head (a distribution over the depth the wipe needs, read out as its CDF at d) and the removed fraction
+read from the two images (vision only; see learning/world_model.py).
 
 Training data exclude the near_oracle episodes by default. That schedule picks its depth from the
 hidden tau (env/dataset.py), so in those episodes the depth carries information about tau that the
@@ -150,7 +151,7 @@ def train_wm(history: bool, pairs: Pairs, train_p: np.ndarray, dec, stats, args,
             z_pred = wm(b["z"], b["d"], h)
             loss = (F.binary_cross_entropy_with_logits(dec(stats.denorm(z_pred)), b["mask_after"])
                     + LATENT_LOSS_WEIGHT * F.mse_loss(z_pred, b["z_next"])
-                    + OUTCOME_LOSS_WEIGHT * F.binary_cross_entropy_with_logits(wm.removal_logit(b["z"], b["d"], h), b["r"]))
+                    + OUTCOME_LOSS_WEIGHT * F.binary_cross_entropy(wm.removal_prob(b["z"], b["d"], h), b["r"].clamp(0, 1)))
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -171,7 +172,7 @@ def predicted_removal(wm, pairs: Pairs, p: np.ndarray, dec, stats, planner: str)
         b = pairs.batch(torch.from_numpy(p[i:i + 256]), draw=0)
         h = wm.encode_history(b["hist"]) if wm.history else None
         if planner == "head":
-            out.append(torch.sigmoid(wm.removal_logit(b["z"], b["d"], h)).cpu().numpy())
+            out.append(wm.removal_prob(b["z"], b["d"], h).cpu().numpy())
             continue
         z_pred = wm(b["z"], b["d"], h)
         now = stain_amount(torch.sigmoid(dec(stats.denorm(b["z"]))))

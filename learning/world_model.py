@@ -8,7 +8,7 @@ HistoryEncoder   past wipes (d_k, z_before_k, z_after_k, r_k), k < t, from earli
                  (vision only, not the simulator's value). Permutation-invariant: per-wipe embeddings are
                  averaged, plus the number of wipes.
 LatentWorldModel (z_t, d, [h]) -> predicted z_{t+1}, as z_t + a learned residual, and an outcome head
-                 that predicts the removed fraction r of the wipe directly.
+                 that predicts the removed fraction r of the wipe directly (see below).
 plan_depth       evaluates candidate depths with the world model and picks the best
                  J = r_hat - LAMBDA_FORCE * nominal_force(d), excluding predicted-unsafe depths.
 
@@ -18,6 +18,15 @@ latent predicts one average next state, and the removal read from that average i
 expected removal. The planner needs exactly the expected removal E[r | z, d, h] (J is linear in r), and
 that is what a head trained with a proper scoring rule on r learns. planner="decode" keeps the old
 behaviour (read r_hat from the decoded predicted latent) for comparison.
+
+Why a "required depth" head. Once the history pins tau down, the removal is a steep step in depth
+(0.1 cm decides between "nothing" and "clean"). A plain MLP of (z, d, h) smooths the step and
+overestimates the removal just below it, so the planner picks too shallow (scripts/check_calibration.py).
+The head therefore predicts, from (z, h) only, a categorical distribution over the depth this wipe
+needs, on bins aligned with the planner grid (plus one bin for "deeper than the range"); the predicted
+removal at depth d is the probability that the needed depth is at most d (its CDF). This is monotone in d
+by construction (pressing harder never removes less), represents a sharp step exactly when the model is
+sure, and spreads like a posterior when it is not. It is trained on the same targets (no tau).
 """
 import numpy as np
 import torch
@@ -29,6 +38,11 @@ from learning.models import LATENT_DIM
 HMAX = N_STAINS * MAX_WIPES_PER_STAIN               # longest possible history
 DEPTH_GRID = np.round(np.arange(0.0005, DEPTH_RANGE[1] + 1e-9, 0.0005), 4)   # planner candidates (m)
 READ_THRESHOLD = 0.05                               # same as scripts/train_encoder.py
+# Required-depth bins of the outcome head: bin k < G ends at DEPTH_GRID[k]; the last bin is "deeper".
+STEP = float(DEPTH_GRID[1] - DEPTH_GRID[0])
+BIN_CENTERS = np.append(DEPTH_GRID - STEP / 2, DEPTH_GRID[-1] + STEP)
+N_BINS = len(BIN_CENTERS)
+STEP_SOFTNESS = STEP / 10                            # soft step so the CDF is defined at any depth
 
 
 def mlp(n_in, n_out, width=256, layers=3):
@@ -66,7 +80,8 @@ class LatentWorldModel(nn.Module):
         self.henc = HistoryEncoder(latent_dim) if history else None
         n_in = latent_dim + 2 + (self.henc.out_dim if history else 0)
         self.net = mlp(n_in, latent_dim, width=512, layers=4)
-        self.r_head = mlp(n_in, 1, width=256, layers=3)
+        self.r_head = mlp(n_in - 2, N_BINS, width=256, layers=3)     # (z, h) -> required-depth logits
+        self.register_buffer("bin_centers", torch.tensor(BIN_CENTERS, dtype=torch.float32))
 
     def encode_history(self, hist):
         return self.henc(hist["d"], hist["zb"], hist["za"], hist["r"], hist["mask"]) if self.history else None
@@ -78,9 +93,15 @@ class LatentWorldModel(nn.Module):
         """z (B, latent) normalized; d (B, 1) m; h (B, out_dim) or None. Returns predicted next z (normalized)."""
         return z + self.net(self._inputs(z, d, h))
 
-    def removal_logit(self, z, d, h=None):
-        """Outcome head: logit of the expected removed fraction of the wipe, (B,)."""
-        return self.r_head(self._inputs(z, d, h))[:, 0]
+    def required_depth_probs(self, z, h=None):
+        """Outcome head: distribution over the depth this wipe needs, (B, N_BINS)."""
+        x = torch.cat([z] + ([h] if self.history else []), dim=1)
+        return torch.softmax(self.r_head(x), dim=1)
+
+    def removal_prob(self, z, d, h=None):
+        """Expected removed fraction of a wipe at depth d (B, 1): P(needed depth <= d), (B,)."""
+        steps = torch.sigmoid((d - self.bin_centers[None, :]) / STEP_SOFTNESS)     # (B, N_BINS)
+        return (self.required_depth_probs(z, h) * steps).sum(1).clamp(1e-6, 1 - 1e-6)
 
 
 def stain_amount(mask_probs: torch.Tensor) -> torch.Tensor:
@@ -98,7 +119,7 @@ def predict_removal_grid(wm: LatentWorldModel, decoder, z_norm: torch.Tensor, st
     h = wm.encode_history(hist) if wm.history else None
     zs, hs = z_norm.expand(n, -1), (None if h is None else h.expand(n, -1))
     if planner == "head":
-        return torch.sigmoid(wm.removal_logit(zs, d, hs)).cpu().numpy()
+        return wm.removal_prob(zs, d, hs).cpu().numpy()
     z_next = wm(zs, d, hs)
     now = stain_amount(torch.sigmoid(decoder(stats.denorm(z_norm))))
     after = stain_amount(torch.sigmoid(decoder(stats.denorm(z_next))))
