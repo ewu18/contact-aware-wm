@@ -57,15 +57,17 @@ print(info["removed_fraction"], info["mean_force"])
 | `env/render.py` | Overhead pinhole camera, table-to-image homography, stain overlay, robot-pixel counter |
 | `env/wipe_env.py` | `WipeEnv`: one action = one zig-zag wipe of the workspace at depth `d` |
 | `env/task.py` | Task constants: `TAU_RANGE`, `F_MAX`, `LAMBDA_FORCE`, `DEPTH_RANGE`, and the oracle depth `oracle_depth(tau)` |
+| `env/camera_noise.py` | Camera noise model (pixel noise and exposure jitter) applied when images are observed, and a `WipeEnv` wrapper for evaluation |
 | `env/dataset.py` | Episode file format (`save_episode` / `load_episode`) and the data-collection depth schedules |
 | `scripts/generate_dataset.py` | Parallel dataset generation (one worker per core), resumable, with a summary and `manifest.json` |
 | `scripts/check_*.py` | One check per build step; together they form the regression test suite |
 | `learning/data.py`, `learning/models.py` | Frame cache with pixel-aligned stain masks; shared image encoder and stain-mask decoder |
 | `scripts/train_encoder.py` | Trains the encoder + mask decoder and checks that the latent reads the action outcome |
-| `learning/world_model.py` | History encoder, latent world model, and the depth planner |
+| `learning/world_model.py` | History encoder, latent world model with an outcome head, and the depth planner |
 | `scripts/train_world_model.py` | Trains world models C (no history) and D (with history); offline checks of outcome prediction and planned depths |
 | `learning/deciders.py` | Deciders for closed-loop evaluation: world model + planner (C, D) and the reference points (oracle, Bayes-optimal, probe-and-deepen, fixed deep) |
 | `scripts/evaluate.py` | Closed-loop evaluation in MuJoCo on held-out tables, plus the two key experiments |
+| `scripts/analyze_eval.py` | Breaks the evaluation results down: score into cleaning and force cost, per stain, and by tau |
 | `scripts/generate_fast_dataset.py` | Development only: same episode format from the measured response curve, without physics (seconds instead of hours) |
 | `experiments/toy_check.py` | Scalar (non-image) version of the 2 x 2 comparison, to validate the design |
 | `docs/experiment_design.md` | Central claim, the 2 x 2 comparison, reference points, metrics, key experiment, toy results |

@@ -10,9 +10,12 @@ the key experiments are run in the simulator:
 
 Settings (see learning/deciders.py):
   C, D   world model + planner, without / with history (runs/wm_C/wm.pt, runs/wm_D/wm.pt)
+  Ddec   D with the old planner that reads r from the decoded predicted latent (ablation, not default)
   E      oracle (knows tau)          G  probe-and-deepen rule
   H      fixed deep wipe             I  Bayes-optimal (true response model, posterior over tau)
 The shared stopping rule (stain below 10 %) is applied by the environment for every setting.
+Images are observed through the camera noise model (env/camera_noise.py) unless --no-camera-noise; the
+noise of each job is seeded from its table, so a rerun gives the same numbers.
 
 Usage:
     python scripts/evaluate.py --tables 100                     # all settings, workers = CPU count - 2
@@ -29,6 +32,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from env.camera_noise import NoisyCameraEnv  # noqa: E402
 from env.task import F_MAX, LAMBDA_FORCE, TAU_RANGE, episode_score  # noqa: E402
 
 TEST_SEED = 20261129          # test tables never overlap the training seeds (those use seed 0)
@@ -50,9 +54,10 @@ def _init(args_dict):
 def _decider(setting: str, tau: float):
     from learning import deciders as D
     a = _W["args"]
-    if setting in ("C", "D"):
+    if setting in ("C", "D", "Ddec"):
         if setting not in _W["deciders"]:
-            _W["deciders"][setting] = D.WorldModelDecider(str(Path(a["wm_dir"]) / f"wm_{setting}" / "wm.pt"), a["encoder"])
+            _W["deciders"][setting] = D.WorldModelDecider(str(Path(a["wm_dir"]) / f"wm_{setting[0]}" / "wm.pt"),
+                                                          a["encoder"], planner="decode" if setting == "Ddec" else None)
         return _W["deciders"][setting]
     if setting == "E":
         return D.OracleDecider(tau)
@@ -69,6 +74,9 @@ def run_job(job):
     from env.dataset import run_episode
     kind, setting, tau, stain_seeds = job
     env = _W["env"]
+    if _W["args"]["camera_noise"]:
+        env = NoisyCameraEnv(env, np.random.default_rng([TEST_SEED, int(round(tau * 1e6)), *stain_seeds,
+                                                         0 if kind == "episode" else 1]))
     decide = _decider(setting, tau)
     if kind == "episode":
         ep = run_episode(env, tau, stain_seeds, decide)
@@ -93,7 +101,8 @@ def summarize(results, settings, out: Path) -> None:
     print(f"\nEpisodes ({len({r['tau'] for r in eps})} test tables, 3 stains each); "
           f"score = stains cleaned - {LAMBDA_FORCE} * total force (max 3)")
     print(f"{'setting':<8} {'score':>7} {'+-':>5} {'cleaned/stain':>14} {'wipes':>6} {'total force':>12} {'unsafe':>7}")
-    names = {"C": "C WM", "D": "D WM+h", "E": "E oracle", "G": "G probe", "H": "H deep", "I": "I Bayes"}
+    names = {"C": "C WM", "D": "D WM+h", "Ddec": "D decode", "E": "E oracle", "G": "G probe", "H": "H deep",
+             "I": "I Bayes"}
     for s in settings:
         sub = [r for r in eps if r["setting"] == s]
         if not sub:
@@ -132,7 +141,7 @@ def summarize(results, settings, out: Path) -> None:
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
-        styles = {"C": "o--", "D": "o-", "E": "k-", "G": "^:", "H": "v:", "I": "k:"}
+        styles = {"C": "o--", "D": "o-", "Ddec": "s--", "E": "k-", "G": "^:", "H": "v:", "I": "k:"}
         for s in settings:
             row = sorted((r["tau"], r["d2"]) for r in ke1 if r["setting"] == s)
             if row:
@@ -169,6 +178,7 @@ def main() -> None:
     ap.add_argument("--encoder", default="runs/encoder/encoder.pt")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--out", default="runs/eval")
+    ap.add_argument("--no-camera-noise", action="store_true", help="noise-free images (as in the first evaluation)")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -182,7 +192,8 @@ def main() -> None:
     t0 = time.perf_counter()
     results = []
     with ProcessPoolExecutor(max_workers=args.workers, initializer=_init,
-                             initargs=({"wm_dir": args.wm_dir, "encoder": args.encoder},)) as pool:
+                             initargs=({"wm_dir": args.wm_dir, "encoder": args.encoder,
+                                        "camera_noise": not args.no_camera_noise},)) as pool:
         futures = [pool.submit(run_job, j) for j in jobs]
         for k, f in enumerate(as_completed(futures), 1):
             results.append(f.result())

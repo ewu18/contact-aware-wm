@@ -50,6 +50,12 @@ summarizes previous actions and outcomes: `(d_k, I_before_k, I_after_k)` for `k 
   depths are fine, broader coverage is better. The planner scores candidate depths on a grid with
   `J = removal - LAMBDA_FORCE * mean_force` (env/task.py, `LAMBDA_FORCE = 0.05` per N; `removal` is
   the fraction of the *current* stain removed), excludes predicted-unsafe depths, and picks the best.
+  The removal comes from an **outcome head** of the world model that predicts the expected removed
+  fraction directly (see "First closed-loop results" below for why reading it from the decoded
+  predicted latent is not enough).
+- **Camera noise (all learned models):** images are observed through `env/camera_noise.py` (per-pixel
+  Gaussian noise of 3 gray levels and 1 % exposure jitter per frame), in training and in evaluation.
+  The renderer is noise-free, and without noise a model can read changes far below one gray level.
 - **Per-wipe decision objective vs. episode metric:** the planner decides each wipe with `J` above. The
   episode is evaluated with `episode_score = sum over stains of the cleaned fraction - LAMBDA_FORCE *
   total force`. Summing the per-wipe `J` would double count, since its removal term is relative to the
@@ -138,6 +144,30 @@ Findings:
   "no change at 1 cm" only says `tau > ~10 N`).
 - **Key experiment 2** (first wipe on the second stain): A and C stay constant; B and D track the
   Bayes-optimal line and reach the oracle for high `tau` (2.30 / 2.55 cm at 14 / 16 N).
+
+## First closed-loop results and what changed (2026-11-29)
+
+First evaluation in MuJoCo (100 test tables; noise-free images; planner reading the removal from the
+decoded predicted latent). Score (standard error): C -0.85 (0.19), D 0.17 (0.11), G probe 0.06 (0.09),
+H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
+
+- **Memory effect confirmed:** D - C = +1.0.
+- **D only tied the probe rule and stayed below Bayes.** `scripts/analyze_eval.py` located the loss:
+  1. first wipe of a new table too shallow: 1.55 cm vs. 2.10 cm for Bayes. Under the uniform prior the
+     expected per-wipe objective is +0.05 at 1.55 cm and +0.14 at 2.10 cm (its maximum);
+  2. later stains: D's depth tracks tau (key experiment 2: corr 0.94, error 0.13 cm), but the optimum of
+     `J` sits at the edge of the removal sigmoid, where 0.13 cm too shallow gives 88 % removal instead
+     of 95 %, which misses the 10 % stopping threshold and costs another wipe. First-wipe success on
+     stains 2 / 3: D 70 % / 85 %, G 100 % / 100 % (it reuses a depth that worked), Bayes 79 % / 91 %.
+  Common cause: a deterministic latent model predicts one *average* next state; while tau is uncertain
+  the true outcome is close to all-or-nothing, and the removal read from the average state is not the
+  expected removal. Fix: the outcome head, trained with BCE on the removal read from the images, whose
+  minimizer is `E[r | z, d, h]`, which is exactly what the planner needs (J is linear in r). This is the
+  usual reward head of latent world models (Dreamer, TD-MPC). The old planner is kept as setting
+  `Ddec` for the ablation.
+- **Key experiment 1 was too good to be true:** for tau_B = 13-16 N the 1 cm wipe removed < 0.5 %
+  (a few pixels by one gray level), yet D kept deepening with tau_B like the oracle while Bayes levels
+  off at 2.3 cm. D was reading sub-gray-level differences of the noise-free renders. Fix: camera noise.
 
 ## Order of work
 

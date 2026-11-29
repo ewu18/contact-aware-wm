@@ -7,10 +7,17 @@ HistoryEncoder   past wipes (d_k, z_before_k, z_after_k, r_k), k < t, from earli
                  too -> h. r_k is the removed fraction read from the two images with the frozen decoder
                  (vision only, not the simulator's value). Permutation-invariant: per-wipe embeddings are
                  averaged, plus the number of wipes.
-LatentWorldModel (z_t, d, [h]) -> predicted z_{t+1}, as z_t + a learned residual.
+LatentWorldModel (z_t, d, [h]) -> predicted z_{t+1}, as z_t + a learned residual, and an outcome head
+                 that predicts the removed fraction r of the wipe directly.
 plan_depth       evaluates candidate depths with the world model and picks the best
-                 J = r_hat - LAMBDA_FORCE * nominal_force(d), excluding predicted-unsafe depths, where
-                 r_hat is read from the decoded masks before and after the predicted wipe.
+                 J = r_hat - LAMBDA_FORCE * nominal_force(d), excluding predicted-unsafe depths.
+
+Why an outcome head. While tau is still uncertain, the outcome of a wipe is close to all-or-nothing:
+the stain either comes off or it does not. A deterministic latent model trained to predict the next
+latent predicts one average next state, and the removal read from that average image is not the
+expected removal. The planner needs exactly the expected removal E[r | z, d, h] (J is linear in r), and
+that is what a head trained with a proper scoring rule on r learns. planner="decode" keeps the old
+behaviour (read r_hat from the decoded predicted latent) for comparison.
 """
 import numpy as np
 import torch
@@ -59,14 +66,21 @@ class LatentWorldModel(nn.Module):
         self.henc = HistoryEncoder(latent_dim) if history else None
         n_in = latent_dim + 2 + (self.henc.out_dim if history else 0)
         self.net = mlp(n_in, latent_dim, width=512, layers=4)
+        self.r_head = mlp(n_in, 1, width=256, layers=3)
 
     def encode_history(self, hist):
         return self.henc(hist["d"], hist["zb"], hist["za"], hist["r"], hist["mask"]) if self.history else None
 
+    def _inputs(self, z, d, h):
+        return torch.cat([z, depth_feature(d)] + ([h] if self.history else []), dim=1)
+
     def forward(self, z, d, h=None):
         """z (B, latent) normalized; d (B, 1) m; h (B, out_dim) or None. Returns predicted next z (normalized)."""
-        x = [z, depth_feature(d)] + ([h] if self.history else [])
-        return z + self.net(torch.cat(x, dim=1))
+        return z + self.net(self._inputs(z, d, h))
+
+    def removal_logit(self, z, d, h=None):
+        """Outcome head: logit of the expected removed fraction of the wipe, (B,)."""
+        return self.r_head(self._inputs(z, d, h))[:, 0]
 
 
 def stain_amount(mask_probs: torch.Tensor) -> torch.Tensor:
@@ -75,19 +89,30 @@ def stain_amount(mask_probs: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def plan_depth(wm: LatentWorldModel, decoder, z_norm: torch.Tensor, stats, hist=None) -> tuple[float, dict]:
-    """Best depth for one state. z_norm (1, latent); hist: dict of (1, HMAX, ...) tensors or None.
-
-    Returns the depth (m) and the predicted removal / objective on the whole grid.
-    """
+def predict_removal_grid(wm: LatentWorldModel, decoder, z_norm: torch.Tensor, stats, hist=None,
+                         planner: str = "head") -> np.ndarray:
+    """Predicted removed fraction for every depth of DEPTH_GRID from one state (z_norm (1, latent))."""
     device = z_norm.device
     n = len(DEPTH_GRID)
     d = torch.tensor(DEPTH_GRID, dtype=torch.float32, device=device)[:, None]
     h = wm.encode_history(hist) if wm.history else None
-    z_next = wm(z_norm.expand(n, -1), d, None if h is None else h.expand(n, -1))
+    zs, hs = z_norm.expand(n, -1), (None if h is None else h.expand(n, -1))
+    if planner == "head":
+        return torch.sigmoid(wm.removal_logit(zs, d, hs)).cpu().numpy()
+    z_next = wm(zs, d, hs)
     now = stain_amount(torch.sigmoid(decoder(stats.denorm(z_norm))))
     after = stain_amount(torch.sigmoid(decoder(stats.denorm(z_next))))
-    r_hat = (1.0 - after / now.clamp(min=1e-6)).clamp(0, 1).cpu().numpy()
+    return (1.0 - after / now.clamp(min=1e-6)).clamp(0, 1).cpu().numpy()
+
+
+@torch.no_grad()
+def plan_depth(wm: LatentWorldModel, decoder, z_norm: torch.Tensor, stats, hist=None,
+               planner: str = "head") -> tuple[float, dict]:
+    """Best depth for one state. z_norm (1, latent); hist: dict of (1, HMAX, ...) tensors or None.
+
+    Returns the depth (m) and the predicted removal / objective on the whole grid.
+    """
+    r_hat = predict_removal_grid(wm, decoder, z_norm, stats, hist, planner)
     J = r_hat - LAMBDA_FORCE * nominal_force(DEPTH_GRID)
     J[predicted_unsafe(DEPTH_GRID)] = -np.inf
     k = int(np.argmax(J))

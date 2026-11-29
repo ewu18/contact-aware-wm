@@ -18,8 +18,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.task import CLEAN_THRESHOLD, LAMBDA_FORCE, oracle_depth  # noqa: E402
 
-NAMES = {"A": "A DP", "B": "B DP+h", "C": "C WM", "D": "D WM+h", "E": "E oracle", "G": "G probe", "H": "H deep",
-         "I": "I Bayes"}
+NAMES = {"A": "A DP", "B": "B DP+h", "C": "C WM", "D": "D WM+h", "Ddec": "D decode", "E": "E oracle",
+         "G": "G probe", "H": "H deep", "I": "I Bayes"}
 
 
 def main() -> None:

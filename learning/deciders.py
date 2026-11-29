@@ -29,9 +29,10 @@ def _best_depth(expected_r: np.ndarray) -> float:
 class WorldModelDecider:
     """C or D: frozen encoder + latent world model + planner. Sees only images and depths."""
 
-    def __init__(self, wm_path: str, encoder_path: str, device: str = "cpu"):
+    def __init__(self, wm_path: str, encoder_path: str, device: str = "cpu", planner: str | None = None):
         self.device = torch.device(device)
         ck = torch.load(wm_path, map_location=self.device, weights_only=False)
+        self.planner = planner or ck.get("planner", "head")   # "head" (outcome head) or "decode"
         enc_ck = torch.load(encoder_path, map_location=self.device, weights_only=False)
         self.enc, self.dec = ImageEncoder().to(self.device), MaskDecoder().to(self.device)
         self.enc.load_state_dict(enc_ck["encoder"])
@@ -66,7 +67,7 @@ class WorldModelDecider:
                 r[0, :n, 0] = read_removal(self.dec, self.stats, zb[0, :n], za[0, :n])
                 mask[0, :n] = 1.0
             hist = {"d": d, "zb": zb, "za": za, "r": r, "mask": mask}
-        return plan_depth(self.wm, self.dec, z, self.stats, hist)[0]
+        return plan_depth(self.wm, self.dec, z, self.stats, hist, self.planner)[0]
 
 
 class OracleDecider:

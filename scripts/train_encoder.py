@@ -6,6 +6,9 @@ estimate the removed fraction from the decoded masks before and after the wipe,
     r_hat = 1 - sum(mask_after) / sum(mask_before),
 and compare it with the true removed fraction from the simulator.
 
+Images are seen through the noisy camera model (env/camera_noise.py), redrawn for every batch, unless
+--no-camera-noise is given. Validation uses one fixed noise draw.
+
 Usage:
     python scripts/train_encoder.py --data data/v1                  # GPU if available
     python scripts/train_encoder.py --data data/dev --epochs 5      # quick test
@@ -20,6 +23,7 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from env.camera_noise import add_camera_noise_torch  # noqa: E402
 from learning.data import frame_cache, split_episodes  # noqa: E402
 from learning.models import ImageEncoder, MaskDecoder  # noqa: E402
 
@@ -32,10 +36,14 @@ def amount(masks: np.ndarray) -> np.ndarray:
 
 
 @torch.no_grad()
-def decode_masks(enc, dec, images: np.ndarray, device, batch=256) -> np.ndarray:
+def decode_masks(enc, dec, images: np.ndarray, device, batch=256, noise_seed=None) -> np.ndarray:
+    """Decoded masks; with noise_seed, images are first seen through the camera noise (fixed draw)."""
+    gen = torch.Generator(device=device).manual_seed(noise_seed) if noise_seed is not None else None
     out = []
     for i in range(0, len(images), batch):
         x = torch.from_numpy(images[i:i + batch]).to(device)
+        if gen is not None:
+            x = add_camera_noise_torch(x, gen)
         out.append(torch.sigmoid(dec(enc(x))).cpu().numpy())
     return np.concatenate(out)
 
@@ -48,7 +56,10 @@ def main() -> None:
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--out", default="runs/encoder")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--no-camera-noise", action="store_true", help="train and validate on noise-free renders")
     args = p.parse_args()
+    noise = not args.no_camera_noise
+    val_seed = 12345 if noise else None
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -59,7 +70,7 @@ def main() -> None:
     train_idx = np.nonzero(np.isin(cache["episode"], train_ep))[0]
     val_idx = np.nonzero(np.isin(cache["episode"], val_ep))[0]
     print(f"{len(cache['images'])} frames from {n_ep} episodes ({len(train_ep)} train / {len(val_ep)} val), "
-          f"cache ready in {time.perf_counter() - t0:.0f} s; device: {device}")
+          f"cache ready in {time.perf_counter() - t0:.0f} s; device: {device}; camera noise: {'on' if noise else 'off'}")
 
     images = torch.from_numpy(cache["images"])
     masks = torch.from_numpy(cache["masks"])
@@ -75,6 +86,8 @@ def main() -> None:
         for i in range(0, len(perm), args.batch):
             idx = torch.from_numpy(perm[i:i + args.batch])
             x = images[idx].to(device, non_blocking=True)
+            if noise:
+                x = add_camera_noise_torch(x)
             y = masks[idx].to(device, non_blocking=True).float() / 255.0
             loss = F.binary_cross_entropy_with_logits(dec(enc(x)), y)
             opt.zero_grad()
@@ -85,13 +98,13 @@ def main() -> None:
             n += len(idx)
         enc.eval(), dec.eval()
         if epoch % max(1, args.epochs // 10) == 0 or epoch == args.epochs - 1:
-            pv = decode_masks(enc, dec, cache["images"][val_idx], device)
+            pv = decode_masks(enc, dec, cache["images"][val_idx], device, noise_seed=val_seed)
             mae = np.abs(pv - cache["masks"][val_idx] / 255.0).mean()
             print(f"epoch {epoch + 1:>3}/{args.epochs}: train BCE {total / n:.4f}, val mask MAE {mae:.4f}, "
                   f"{time.perf_counter() - t0:.0f} s", flush=True)
 
     # ----- evaluation on validation episodes (only those frames are decoded, to keep memory small) -----
-    pred = decode_masks(enc, dec, cache["images"][val_idx], device)
+    pred = decode_masks(enc, dec, cache["images"][val_idx], device, noise_seed=val_seed)
     true = cache["masks"][val_idx].astype(np.float32) / 255.0
     local = {g: k for k, g in enumerate(val_idx)}          # global frame index -> row in pred / true
     amount_true = true.sum(axis=(1, 2))
@@ -109,7 +122,7 @@ def main() -> None:
     r_hat = 1.0 - amount_pred[after] / np.maximum(amount_pred[before], 1e-6)
     r_true = cache["pair_removed"][vp]
     r_img = 1.0 - amount_true[after] / np.maximum(amount_true[before], 1e-6)  # what a perfect decoder would read
-    print("\nValidation (episodes never seen in training):")
+    print(f"\nValidation (episodes never seen in training; camera noise {'on' if noise else 'off'}):")
     print(f"  mask MAE {np.abs(pred - true).mean():.4f}; IoU of stain (> 0.5) {np.mean(iou):.3f} "
           f"over {len(iou)} frames with a dark stain")
     print(f"  remaining amount: median relative error {np.median(rel_amount_err):.3f}, "
@@ -118,10 +131,14 @@ def main() -> None:
           f"MAE {np.abs(r_hat - r_true).mean():.3f}, correlation {np.corrcoef(r_hat, r_true)[0, 1]:.3f}")
     print(f"  (same, read from the true image masks: MAE {np.abs(r_img - r_true).mean():.3f} "
           f"— the floor set by rendering the stain grid into 128 x 128 pixels)")
+    small = r_true < 0.02
+    if small.sum() > 5:
+        print(f"  resolution near zero: over {small.sum()} wipes that removed < 2 %, the read value has "
+              f"std {r_hat[small].std():.3f} (corr with truth {np.corrcoef(r_hat[small], r_true[small])[0, 1]:.2f})")
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    torch.save({"encoder": enc.state_dict(), "decoder": dec.state_dict(), "args": vars(args),
+    torch.save({"encoder": enc.state_dict(), "decoder": dec.state_dict(), "args": vars(args), "camera_noise": noise,
                 "val_episodes": val_ep}, out / "encoder.pt")
     print(f"\nSaved {out / 'encoder.pt'}")
     try:
