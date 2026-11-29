@@ -27,6 +27,14 @@ needs, on bins aligned with the planner grid (plus one bin for "deeper than the 
 removal at depth d is the probability that the needed depth is at most d (its CDF). This is monotone in d
 by construction (pressing harder never removes less), represents a sharp step exactly when the model is
 sure, and spreads like a posterior when it is not. It is trained on the same targets (no tau).
+
+What the outcome head sees. By default it sees the history only, not the current latent. The current
+image says nothing about tau (by design), and the removed fraction of a wipe does not depend on what the
+stain looks like. Every training stain belongs to a single table, so a head that sees the current latent
+can memorize the training tables' tau from their stain shapes and then gives confident, arbitrary beliefs
+on new stains (planned first depth spread +-0.43 cm over states that all call for the same 2.10 cm).
+Without history (model C) the head is then one learned distribution: the prior. head_sees_latent=True
+restores the latent input for the ablation.
 """
 import numpy as np
 import torch
@@ -74,13 +82,15 @@ class HistoryEncoder(nn.Module):
 
 
 class LatentWorldModel(nn.Module):
-    def __init__(self, history: bool, latent_dim=LATENT_DIM):
+    def __init__(self, history: bool, latent_dim=LATENT_DIM, head_sees_latent: bool = False):
         super().__init__()
         self.history = history
+        self.head_sees_latent = head_sees_latent
         self.henc = HistoryEncoder(latent_dim) if history else None
         n_in = latent_dim + 2 + (self.henc.out_dim if history else 0)
         self.net = mlp(n_in, latent_dim, width=512, layers=4)
-        self.r_head = mlp(n_in - 2, N_BINS, width=256, layers=3)     # (z, h) -> required-depth logits
+        n_head = 1 + (latent_dim if head_sees_latent else 0) + (self.henc.out_dim if history else 0)
+        self.r_head = mlp(n_head, N_BINS, width=256, layers=3)       # ([z], [h]) -> required-depth logits
         self.register_buffer("bin_centers", torch.tensor(BIN_CENTERS, dtype=torch.float32))
 
     def encode_history(self, hist):
@@ -95,7 +105,8 @@ class LatentWorldModel(nn.Module):
 
     def required_depth_probs(self, z, h=None):
         """Outcome head: distribution over the depth this wipe needs, (B, N_BINS)."""
-        x = torch.cat([z] + ([h] if self.history else []), dim=1)
+        x = torch.cat([torch.ones_like(z[:, :1])] + ([z] if self.head_sees_latent else [])
+                      + ([h] if self.history else []), dim=1)
         return torch.softmax(self.r_head(x), dim=1)
 
     def removal_prob(self, z, d, h=None):

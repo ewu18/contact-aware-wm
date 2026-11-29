@@ -73,7 +73,7 @@ def main() -> None:
     models = {}
     for name in ("C", "D"):
         ck = torch.load(Path(args.wm_dir) / f"wm_{name}" / "wm.pt", map_location=device, weights_only=False)
-        wm = LatentWorldModel(history=ck["history"]).to(device)
+        wm = LatentWorldModel(history=ck["history"], head_sees_latent=ck.get("head_sees_latent", False)).to(device)
         wm.load_state_dict(ck["model"])
         wm.eval()
         models[name] = (wm, ck)

@@ -37,7 +37,7 @@ class WorldModelDecider:
         self.enc, self.dec = ImageEncoder().to(self.device), MaskDecoder().to(self.device)
         self.enc.load_state_dict(enc_ck["encoder"])
         self.dec.load_state_dict(enc_ck["decoder"])
-        self.wm = LatentWorldModel(history=ck["history"]).to(self.device)
+        self.wm = LatentWorldModel(history=ck["history"], head_sees_latent=ck.get("head_sees_latent", False)).to(self.device)
         self.wm.load_state_dict(ck["model"])
         for m in (self.enc, self.dec, self.wm):
             m.eval()

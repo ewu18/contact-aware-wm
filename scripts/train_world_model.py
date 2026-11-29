@@ -136,7 +136,7 @@ class Pairs:
 
 
 def train_wm(history: bool, pairs: Pairs, train_p: np.ndarray, dec, stats, args, device) -> LatentWorldModel:
-    wm = LatentWorldModel(history=history).to(device)
+    wm = LatentWorldModel(history=history, head_sees_latent=args.head_sees_latent).to(device)
     opt = torch.optim.AdamW(wm.parameters(), lr=args.lr, weight_decay=1e-4)
     steps = args.epochs * int(np.ceil(len(train_p) / args.batch))
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=steps)
@@ -181,6 +181,17 @@ def predicted_removal(wm, pairs: Pairs, p: np.ndarray, dec, stats, planner: str)
     return np.concatenate(out)
 
 
+@torch.no_grad()
+def outcome_bce(wm, pairs: Pairs, p: np.ndarray) -> float:
+    wm.eval()
+    total = 0.0
+    for i in range(0, len(p), 512):
+        b = pairs.batch(torch.from_numpy(p[i:i + 512]), draw=0)
+        h = wm.encode_history(b["hist"]) if wm.history else None
+        total += F.binary_cross_entropy(wm.removal_prob(b["z"], b["d"], h), b["r"].clamp(0, 1), reduction="sum").item()
+    return total / len(p)
+
+
 def best_depth(expected_r: np.ndarray) -> float:
     J = expected_r - LAMBDA_FORCE * nominal_force(DEPTH_GRID)
     J[predicted_unsafe(DEPTH_GRID)] = -np.inf
@@ -198,6 +209,8 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-camera-noise", action="store_true", help="noise-free renders (as before)")
     ap.add_argument("--noise-draws", type=int, default=4, help="camera-noise draws per frame")
+    ap.add_argument("--head-sees-latent", action="store_true",
+                    help="give the outcome head the current latent too (ablation; it memorizes training tables)")
     ap.add_argument("--exclude-schedules", nargs="*", default=["near_oracle"],
                     help="data-collection schedules left out of training (they choose depths from the hidden tau)")
     args = ap.parse_args()
@@ -234,11 +247,15 @@ def main() -> None:
     for name, history in (("C", False), ("D", True)):
         print(f"Training world model {name} ({'with' if history else 'no'} history)")
         models[name] = train_wm(history, pairs, train_p, dec, stats, args, device)
+        bce = {k: outcome_bce(models[name], pairs, idx) for k, idx in (("train", train_p), ("val", val_p))}
+        print(f"  outcome head BCE: train {bce['train']:.4f}, validation {bce['val']:.4f} "
+              f"(a much lower train value means memorized tables)")
         out = Path(args.out) / f"wm_{name}"
         out.mkdir(parents=True, exist_ok=True)
         torch.save({"model": models[name].state_dict(), "history": history, "mean": stats.mean.cpu(),
                     "std": stats.std.cpu(), "encoder": args.encoder, "val_episodes": val_ep,
-                    "camera_noise": noise, "planner": "head"}, out / "wm.pt")
+                    "camera_noise": noise, "planner": "head", "head_sees_latent": args.head_sees_latent},
+                   out / "wm.pt")
 
     # ----- check 1: outcome prediction -----
     r_true = cache["pair_removed"][val_p]

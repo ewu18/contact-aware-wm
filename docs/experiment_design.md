@@ -190,6 +190,13 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   smooths the steep step of removal vs. depth. The head now predicts a distribution over the depth the
   wipe needs and reads the removal as its CDF: monotone in depth, exact for a sharp step, posterior-like
   when uncertain.
+- **Required-depth head: result, and what the head sees.** With the CDF head, the shallow-side bias
+  with history fell to about +0.02 (from +0.05 to +0.08) and the regret on a new stain halved (0.078 to
+  0.038). Without history, however, the planned first depth spread +-0.43 cm over states that all call
+  for 2.10 cm (regret 0.091). Every training stain belongs to one table, so a head that sees the current
+  latent can memorize the training tables' tau from their stain shapes. The head now sees the history
+  only (model C's head becomes one learned distribution, the prior); `--head-sees-latent` restores the
+  latent input for the ablation, and training prints the head's train / validation BCE.
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
