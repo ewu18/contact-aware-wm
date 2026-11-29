@@ -80,7 +80,7 @@ def summarize(out_dir: Path) -> None:
           f"{np.histogram(depths, bins=np.arange(0, 3.01, 0.5))[0].tolist()}")
     print(f"{'schedule':<12} {'episodes':>9} {'stains cleaned':>15} {'wipes/episode':>14} {'unsafe wipes':>13} "
           f"{'mean score':>11}")
-    for name in SCHEDULE_PROBS:
+    for name in list(SCHEDULE_PROBS) + sorted({r["schedule"] for r in rows} - set(SCHEDULE_PROBS)):
         sub = [r for r in rows if r["schedule"] == name]
         if not sub:
             continue

@@ -47,7 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.camera_noise import add_camera_noise_torch  # noqa: E402
 from env.stain import StainConfig, removal_fraction  # noqa: E402
 from env.task import LAMBDA_FORCE, TAU_RANGE, nominal_force, oracle_depth, predicted_unsafe  # noqa: E402
-from learning.data import episode_schedules, frame_cache, split_episodes  # noqa: E402
+from learning.data import episode_schedules, frame_cache, merge_caches, split_episodes  # noqa: E402
 from learning.models import ImageEncoder, MaskDecoder  # noqa: E402
 from learning.world_model import (DEPTH_GRID, HMAX, LatentStats, LatentWorldModel, plan_depth,  # noqa: E402
                                   predict_removal_grid, read_removal, stain_amount)
@@ -211,6 +211,9 @@ def main() -> None:
     ap.add_argument("--noise-draws", type=int, default=4, help="camera-noise draws per frame")
     ap.add_argument("--head-sees-latent", action="store_true",
                     help="give the outcome head the current latent too (ablation; it memorizes training tables)")
+    ap.add_argument("--extra-data", nargs="*", default=[],
+                    help="more episode folders used for training only (e.g. on-policy data); validation stays "
+                         "the validation split of --data")
     ap.add_argument("--exclude-schedules", nargs="*", default=["near_oracle"],
                     help="data-collection schedules left out of training (they choose depths from the hidden tau)")
     args = ap.parse_args()
@@ -223,6 +226,12 @@ def main() -> None:
     enc, dec = load_encoder(args.encoder, device)
     n_ep = int(cache["episode"].max()) + 1
     train_ep, val_ep = split_episodes(n_ep)     # same split as the encoder (same seed)
+    schedules = episode_schedules(args.data)
+    for extra in args.extra_data:
+        cache, extra_ep = merge_caches(cache, frame_cache(extra))
+        train_ep = np.concatenate([train_ep, extra_ep])
+        schedules = np.concatenate([schedules, episode_schedules(extra)])
+    n_ep = int(cache["episode"].max()) + 1
     train_frames = np.isin(cache["episode"], train_ep)
     gen = torch.Generator(device=device).manual_seed(args.seed + 1) if noise else None
     z_raw = torch.stack([encode_all(enc, cache["images"], device, generator=gen)
@@ -233,7 +242,6 @@ def main() -> None:
     r_err = (pairs.r_read[0].numpy() - cache["pair_removed"]).__abs__().mean()
     print(f"Camera noise: {'on, ' + str(args.noise_draws) + ' draws per frame' if noise else 'off'}")
     print(f"Removed fraction read from the images (history feature): MAE {r_err:.3f} vs. simulator truth")
-    schedules = episode_schedules(args.data)
     excluded = [e for e in train_ep if schedules[e] in set(args.exclude_schedules)]
     train_p = np.nonzero(np.isin(cache["pair_episode"], np.setdiff1d(train_ep, excluded)))[0]
     print("Training episodes by schedule: " + ", ".join(f"{s} {int(np.sum(schedules[train_ep] == s))}"

@@ -83,6 +83,15 @@ def frame_cache(data_dir: str | Path, menagerie_dir: str = "mujoco_menagerie") -
     return cache
 
 
+def merge_caches(a: dict, b: dict) -> tuple[dict, np.ndarray]:
+    """Append frame cache b to a (frame and episode indices of b are offset). Returns the merged cache and
+    the new indices of b's episodes."""
+    f_off, e_off = len(a["images"]), int(a["episode"].max()) + 1
+    shift = {"episode": e_off, "pair_episode": e_off, "pair_before": f_off, "pair_after": f_off}
+    merged = {k: np.concatenate([a[k], b[k] + shift.get(k, 0)]) for k in a if k != "key"}
+    return merged, np.arange(e_off, e_off + int(b["episode"].max()) + 1)
+
+
 def episode_schedules(data_dir: str | Path) -> np.ndarray:
     """Data-collection schedule of every episode, in the frame cache's episode order (sorted file names)."""
     out = []

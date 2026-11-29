@@ -68,6 +68,7 @@ print(info["removed_fraction"], info["mean_force"])
 | `learning/deciders.py` | Deciders for closed-loop evaluation: world model + planner (C, D) and the reference points (oracle, Bayes-optimal, probe-and-deepen, fixed deep) |
 | `scripts/evaluate.py` | Closed-loop evaluation in MuJoCo on held-out tables, plus the two key experiments |
 | `scripts/check_calibration.py` | Offline check of the world models against the Bayes-optimal reference: prediction bias near the decision, planned depth, and regret, by history type |
+| `scripts/collect_on_policy.py` | Collects episodes with world model D choosing the depths (plus exploration), for data aggregation |
 | `scripts/closed_loop_regret.py` | Replays the evaluation episodes and judges each closed-loop decision against the Bayes choice for the same history |
 | `scripts/analyze_eval.py` | Breaks the evaluation results down: score into cleaning and force cost, per stain, and by tau |
 | `scripts/generate_fast_dataset.py` | Development only: same episode format from the measured response curve, without physics (seconds instead of hours) |

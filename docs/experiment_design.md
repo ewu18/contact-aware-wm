@@ -197,6 +197,16 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   latent can memorize the training tables' tau from their stain shapes. The head now sees the history
   only (model C's head becomes one learned distribution, the prior); `--head-sees-latent` restores the
   latent input for the ablation, and training prints the head's train / validation BCE.
+- **Third evaluation and distribution shift.** History-only head: C -0.03 (the learned prior, always
+  2.20 cm), D -0.39, D decode 0.10, G 0.06, Bayes 0.37. Offline (`check_calibration.py`) D's regret was
+  0.013 / 0.041 / 0.036 per wipe (no history / after failure / new stain), but replaying its own
+  closed-loop decisions (`closed_loop_regret.py`) gave 0.013 / 0.129 / 0.102 (new stain after a stain
+  that needed more than one wipe; it then finished only 22 % of stains in one wipe, Bayes 100 %). The
+  planner aims at the edge of the removal step, so its misses are near-misses with partial removal,
+  and the histories it creates are rare in the logged data; the planner is most wrong there. Remedy:
+  data aggregation. `scripts/collect_on_policy.py` lets D choose the depths (with exploration noise),
+  and `train_world_model.py --extra-data` adds those episodes to training. D's choices depend only on
+  what it observes, so this data is not confounded.
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
