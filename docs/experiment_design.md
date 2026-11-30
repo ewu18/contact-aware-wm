@@ -287,6 +287,18 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   -0.05, +0.22, about +0.76). At 14 N the world models do give up on hopeless tables: in key experiment
   1 (one stain per tau_B), D and D decode switch to a near-zero wipe for tau_B >= 13 N, as the greedy
   oracle F does, while B keeps wiping at the limit (1.75 cm).
+- **Difference in differences, 22 N -> 14 N**: change of D - B +0.82 (0.14), D - B mean16 +0.84 (0.14),
+  D decode - B +0.79 (0.15), D decode - B mean16 +0.81 (0.14); Bayes-greedy - B mean16 +1.22 (0.17).
+  The learned world models realize about two thirds of the exact-model gain at 14 N (about 40 % at
+  16 N); relative to Bayes-greedy they still lose 0.38 (0.08) / 0.41 (0.07).
+- **Key experiment 1 with the policies (20 stains per tau_B, default objective).** Mean d2 (cm) for
+  tau_B = 10..16 N: B 1.76 1.85 2.06 2.22 2.34 2.38 2.38; B mean16 1.79 1.91 2.10 2.23 2.39 2.43 2.43;
+  D 1.76 1.87 2.04 2.22 2.40 2.49 2.50; oracle 1.79 1.93 2.07 2.21 2.34 2.48 2.62; Bayes-greedy 1.95 2.25
+  2.30 (flat); C 1.95 (flat); G 1.50 (flat). Both history models follow the oracle within about
+  0.05 cm up to 14 N and level off only at 15-16 N, so the policy also reads the sub-percent fading
+  (see the camera-model note above); the models without history cannot react. A's row is not
+  informative: its samples ignore the images, and the sampling seed depended on tau_B only, so all 20
+  repeats drew the same sample (fixed: the seed of key experiment 1 now includes the stain).
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);

@@ -98,7 +98,10 @@ def run_job(job):
     if _W["args"]["camera_noise"]:
         env = NoisyCameraEnv(env, np.random.default_rng([TEST_SEED, int(round(tau * 1e6)), *stain_seeds,
                                                          0 if kind == "episode" else 1]))
-    torch.manual_seed(int(round(tau * 1e6)) % 2**31 + (0 if kind == "episode" else 1))   # policy sampling
+    # Policy sampling seed: per table for episodes; for key experiment 1 also per stain, so that repeats
+    # with the same tau_B draw different samples.
+    seed = int(round(tau * 1e6)) if kind == "episode" else int(round(tau * 1e6)) + 1 + 7919 * stain_seeds[0]
+    torch.manual_seed(seed % 2**31)
     decide = _decider(setting, tau)
     if kind == "episode":
         ep = run_episode(env, tau, stain_seeds, decide)
