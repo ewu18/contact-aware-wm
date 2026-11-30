@@ -332,6 +332,47 @@ inferring `tau` from images of action outcomes; they do not rest on the contact 
 which also makes the simulator choice (Isaac vs. MuJoCo) immaterial. The demos (`physical_park=True`,
 `scripts/watch_episode.py`) still simulate every wipe.
 
+## Spatial task: tau map and depth per patch (started 2026-11-30)
+
+Why. In the task above the hidden state is one number and the action is one number, so the problem
+reduces to inferring `tau` from a few (depth, removed fraction) pairs. The outcome head and the policy
+only use the history, and of the images only the scalar "fraction removed" matters: the spatial
+content of the images plays no role in the decision. For a visual world model that is the wrong test
+bed. The spatial task makes the image necessary in three places: where the stain is (which patches
+to wipe at all), where it resisted (which region is hard), and what the next image will look like
+(the world model predicts a spatial outcome, not a number).
+
+Design (`env/patch_env.py`, defaults in parentheses):
+
+- **Hidden tau map.** The table is split into 2-3 regions with straight boundaries (Voronoi cells of
+  random points), each with its own `tau ~ U(4, 16) N`. The map belongs to the table and is shared by
+  the three stains, so what one stain reveals about a region pays off on the next.
+- **Action = depth image.** 6 lines x 3 segments = 18 patches, one depth each; 0 skips the patch.
+- **Independent strokes.** Each patch is wiped by its own stroke from the reset arm state: approach,
+  press, slide along the patch, lift. With a continuous zig-zag and per-line depths, the force in
+  the middle of a line follows its own depth (mean difference <= 0.03 N) but differs by up to 6.8 N
+  within ~3 cm of the line ends, where the depth changes while the pad stays pressed; independent
+  strokes avoid this, and their physics depends on (patch, depth) only, so it can be cached exactly.
+- **Only sliding counts** toward a cell's force and contact time (otherwise each stroke leaves an
+  under-cleaned disk where the force was still ramping up during the press).
+- **Each stroke is its own pass** of the removal rule with the cell's `tau`. Strokes stop 1.5 cm
+  before inner patch boundaries; the round pad still covers every cell (0 of 14400 stain-area cells
+  untouched), 60 % of the cells are wiped by one stroke and 40 % by two (line overlap 1.2 cm, stroke
+  ends). On a uniform table with all patches at one depth this removes somewhat more than the zig-zag
+  did near the threshold (e.g. `tau` = 12 N, 1.5 cm: 0.38 vs. 0.28) at the same force (11.1 N).
+- **Cost.** Force of an action = sum of the strokes' mean sliding forces / number of patches, so a
+  uniform action costs what the zig-zag wipe did and skipping patches saves in proportion.
+- **Larger stains** (union of 2-3 blob clusters, about 20 % of the workspace): 98 % of them lie on
+  two or three tau regions.
+- **Physics cache** (`env/patch_cache.py`): 18 x 301 strokes; exact on grid depths, interpolated
+  between. `scripts/check_patch_env.py` compares it with MuJoCo.
+
+Planned comparison: the same 2 x 2 (policy / world model, without / with history) with image-in,
+image-out models; an added ablation where the history carries only the scalar removed fraction
+(the current design) against the image history, which measures what vision contributes; the
+test-time objective change. The one-dimensional task above stays in the report as the pilot study
+with exact references (oracle, Bayes).
+
 ## Order of work
 
 1. Toy (non-image) check: scalar version of world model + history and of the policy, using the
