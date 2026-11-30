@@ -46,11 +46,11 @@ def main() -> None:
         sa = np.array([ea[k]["score"] for k in keys])
         sb = np.array([eb[k]["score"] for k in keys])
         d = sb - sa
-        same = sum(np.allclose(ea[k]["depths"], eb[k]["depths"], rtol=0, atol=1e-9)
-                   and len(ea[k]["depths"]) == len(eb[k]["depths"]) for k in keys)
+        same = sum(len(ea[k]["depths"]) == len(eb[k]["depths"])
+                   and np.allclose(ea[k]["depths"], eb[k]["depths"], rtol=0, atol=1e-9) for k in keys)
         se = d.std(ddof=1) / np.sqrt(len(d)) if len(d) > 1 else 0.0
         print(f"{s:<8} {len(keys):>6} {sa.mean():>+9.3f} {sb.mean():>+9.3f} {d.mean():>+9.4f} {se:>8.4f} "
-              f"{np.abs(d).max():>12.4f} {same:>8}/{len(keys)}")
+              f"{np.abs(d).max():>12.2e} {same:>8}/{len(keys)}")
 
     common = sorted(k for k in ka if k in kb)
     if common:
