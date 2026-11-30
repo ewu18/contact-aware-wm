@@ -274,6 +274,12 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   which gives up with a near-zero wipe. That needs accurate predictions for repeated wipes at a depth
   that has already failed, a situation the training data (collected under the 22 N limit, where the
   next wipe after a failure was usually deeper) barely contains.
+- **Difference in differences, 22 N -> 16 N** (`compare_objectives.py`, 100 paired tables): the change of
+  D - B is +0.18 (0.06), D - B mean16 +0.24 (0.06), D decode - B +0.22 (0.08), D decode - B mean16
+  +0.27 (0.07); Bayes-greedy - B mean16 +0.65 (0.14). A planner with an exact model gains 0.65 on the
+  policy when the limit changes; the learned world models realize about 0.24-0.27 of it (roughly 40 %),
+  and lose the rest on the hardest tables (D - Bayes-greedy changes by -0.41 (0.11), D decode by -0.37
+  (0.09)).
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
