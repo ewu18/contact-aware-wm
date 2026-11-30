@@ -236,6 +236,21 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   of training tables; the oracle label depends on nothing else in the image); `--sees-latent` is the
   ablation. Training data: the same as the world models (no near_oracle episodes, whose logged depths
   carry tau and would be copied by a history policy; plus the on-policy episodes).
+- **Fifth evaluation: the full 2x2** (same 100 tables; score, standard error): A -0.51 (0.15), A mean16
+  -0.70 (0.21), B 0.44 (0.07), B mean16 0.48 (0.07), C -0.56 (0.20), D 0.27 (0.08), D decode 0.43 (0.08),
+  G 0.06, Bayes-greedy 0.37. Paired: B - A +0.95 (0.10), B mean16 - A mean16 +1.18 (0.15), D - C +0.83
+  (0.15), D decode - C +0.99 (0.14): memory helps both families. D - B -0.18 (0.05), D - B mean16 -0.22
+  (0.05), D decode - B mean16 -0.05 (0.04, not significant), B mean16 - Bayes-greedy +0.11 (0.03).
+  Where they differ: on a new table B's first wipe is the mean oracle depth (about 1.8 cm), shallower than
+  the J-optimal 2.10 cm that D picks, so B needs more wipes on stain 1 (1.42 vs. 1.22); on stains 2 and 3
+  B cleans 85-99 % of stains with one wipe (D 67-76 %) and its closed-loop regret against Bayes-greedy is
+  0.003-0.007 after failures. B shows no distribution-shift problem (it was not trained on its own
+  states). The oracle labels (95 % removal) aim a margin above the edge of the removal step and match
+  the stopping rule, whereas D's planner maximizes the myopic per-wipe J; that explains much of the gap.
+  Key experiment 1 (one stain per tau_B): B mean16 1.77 1.88 2.03 2.31 2.32 2.30 2.35, i.e. it follows
+  the oracle where the first wipe removed something and levels off like Bayes where it did not.
+  A world model's distinct advantage is that the objective can change at test time without retraining;
+  that is the next experiment.
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
