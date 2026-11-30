@@ -4,14 +4,17 @@ The stain is normally painted onto the overhead camera image only (env/render.py
 the 3D scene. Here it is drawn into the 3D view as thin squares on the table top (one per 3 x 3 stain
 cells, darker = more stain), so the robot can be seen wiping it.
 
+During a wipe the stain is shown as it is being removed: every cell the pad has passed shows the removal
+rule applied to the force it has received so far (StainField.preview_amount). A cell's outcome is fixed
+once the pad has left it for good, so this matches the state after the wipe cell by cell. (The overhead
+camera photo, which is what the models see, is taken only after the whole wipe.)
+
 Video (default): one MP4 per setting, the 3D view of the robot on the left; on the right the overhead
 camera image (what the models see, before noise) and the numbers: hidden tau, stain, commanded depth,
-live contact force, removed fraction. During a wipe, the stain under cells the pad has already passed
-switches to its state after the wipe (the removal rule acts on the pass-averaged force, so the outcome is
-known only at the end; the video is rendered afterwards from recorded states).
+live contact force, removed fraction.
 
-Viewer (--viewer): the interactive MuJoCo viewer, live (sped up by --speed); the stain on the table is
-updated after each wipe; the numbers are printed in the terminal.
+Viewer (--viewer): the interactive MuJoCo viewer, live (sped up by --speed); the numbers are printed in
+the terminal.
 
 The episode is the same as in scripts/evaluate.py for the same table and setting: same test table
 (TEST_SEED order), same camera-noise seed, same policy-sampling seed, and the same objective if --f-max
@@ -88,9 +91,12 @@ class StainOverlay:
         self.rgb = STAIN_RGB / 255.0
         self.mat = np.eye(3).flatten()
 
-    def add(self, scn, amount: np.ndarray) -> None:
+    def blocks(self, amount: np.ndarray) -> np.ndarray:
         b = self.block
-        a = amount[:self.n * b, :self.n * b].reshape(self.n, b, self.n, b).mean(axis=(1, 3))
+        return amount[:self.n * b, :self.n * b].reshape(self.n, b, self.n, b).mean(axis=(1, 3))
+
+    def add(self, scn, amount: np.ndarray, blocked: bool = False) -> None:
+        a = amount if blocked else self.blocks(amount)
         for i, j in zip(*np.nonzero(a > 0.03)):
             if scn.ngeom >= scn.maxgeom:
                 return
@@ -141,18 +147,17 @@ class VideoRecorder:
         def hook(force):
             count[0] += 1
             if count[0] % every == 0:
-                snaps.append((self.env.data.qpos.copy(), self.env.field.contact_time > 0, force))
+                snaps.append((self.env.data.qpos.copy(),
+                              self.overlay.blocks(self.env.field.preview_amount(self.tau)), force))
 
         self.env.on_step = hook
         image, info = self.env.step(depth)
         self.env.on_step = None
-        before, after = info["amount_before"], info["amount_after"]
         status = f"Wipe {self.wipe_k} at depth {100 * depth:.2f} cm"
-        for qpos, touched, force in snaps:
+        for qpos, stain, force in snaps:
             self.data.qpos[:] = qpos
             mujoco.mj_forward(self.env.model, self.data)
-            self.frames.append(self._frame(self.data, np.where(touched, after, before), status,
-                                           f"contact force {force:5.1f} N"))
+            self.frames.append(self._frame(self.data, stain, status, f"contact force {force:5.1f} N", blocked=True))
         self.last = (f"removed {100 * info['removed_fraction']:.0f} % of the stain, "
                      f"mean force {info['mean_force']:.1f} N")
         self.log.append((self.stain_k, self.wipe_k, depth, info["removed_fraction"], info["mean_force"]))
@@ -168,9 +173,9 @@ class VideoRecorder:
         frame = self._frame(self.env.data, self.env.field.amount, status, "")
         self.frames += [frame] * int(seconds * self.fps)
 
-    def _frame(self, data, amount, status: str, live: str) -> np.ndarray:
+    def _frame(self, data, amount, status: str, live: str, blocked: bool = False) -> np.ndarray:
         self.renderer.update_scene(data, camera=self.cam)
-        self.overlay.add(self.renderer.scene, amount)
+        self.overlay.add(self.renderer.scene, amount, blocked)
         view = self.renderer.render()
         canvas = Image.new("RGB", (self.W + self.PANEL, self.H + 60), (245, 245, 245))
         canvas.paste(Image.fromarray(view), (0, 0))
@@ -198,10 +203,10 @@ class ViewerRunner:
         self.viewer = mujoco.viewer.launch_passive(env.model, env.data)
         self.t0, self.steps = None, 0
 
-    def _show_stain(self):
+    def _show_stain(self, amount=None):
         with self.viewer.lock():
             self.viewer.user_scn.ngeom = 0
-            self.overlay.add(self.viewer.user_scn, self.env.field.amount)
+            self.overlay.add(self.viewer.user_scn, self.env.field.amount if amount is None else amount)
         self.viewer.sync()
 
     def reset(self, tau, stain_seed=None, amount=None):
@@ -224,6 +229,8 @@ class ViewerRunner:
             if self.steps % 10 == 0:
                 if not self.viewer.is_running():
                     raise KeyboardInterrupt
+                if self.steps % 100 == 0:          # stain as it is being wiped, every 0.2 s of simulation
+                    self._show_stain(self.env.field.preview_amount(self.env.tau))
                 self.viewer.sync()
                 lag = self.steps * self.env.dt / self.speed - (time.perf_counter() - self.t0)
                 if lag > 0:

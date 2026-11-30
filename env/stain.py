@@ -85,6 +85,17 @@ class StainField:
         with np.errstate(invalid="ignore", divide="ignore"):
             return np.where(self.contact_time > 0, self.force_time / self.contact_time, np.nan)
 
+    def preview_amount(self, tau: float | None = None) -> np.ndarray:
+        """Stain amount if the current pass ended now (the rule applied to the force so far; no state change).
+
+        A cell's outcome is fixed once the pad has left it for good, so during a wipe this shows the cells
+        already wiped in their final state (for visualization)."""
+        tau = self.cfg.tau if tau is None else tau
+        covered = self.contact_time > 0
+        r = np.zeros_like(self.amount)
+        r[covered] = removal_fraction(self.force_time[covered] / self.contact_time[covered], tau, self.cfg.width)
+        return self.amount * (1.0 - r)
+
     def apply_removal(self, tau: float | None = None) -> dict:
         """Apply the removal rule for the finished action, reset the accumulators, return statistics."""
         tau = self.cfg.tau if tau is None else tau
