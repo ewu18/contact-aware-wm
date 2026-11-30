@@ -31,6 +31,15 @@ DEPTH_GRID = np.round(np.arange(DEPTH_RANGE[0], DEPTH_RANGE[1] + 1e-9, 0.0005), 
 MIN_PATCH_SHARE = 0.005     # references ignore a patch holding less than this share of the spill
 
 
+TEST_SEED = 20261130        # test tables never overlap the training tables (those use seed 0)
+
+
+def test_tables(n: int, seed: int = TEST_SEED) -> list[tuple[int, list[int]]]:
+    """The first n test tables: (tau_seed, [stain seeds]). Every evaluation plays the same tables."""
+    rng = np.random.default_rng(seed)
+    return [(int(rng.integers(2**31 - 1)), [int(x) for x in rng.integers(0, 2**31 - 1, N_STAINS)]) for _ in range(n)]
+
+
 def safe_depths() -> np.ndarray:
     """Positive grid depths whose calibrated peak force stays within the current safety limit."""
     return DEPTH_GRID[(DEPTH_GRID > 0) & ~predicted_unsafe(DEPTH_GRID)]

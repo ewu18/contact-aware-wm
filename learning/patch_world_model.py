@@ -35,7 +35,7 @@ import torch.nn as nn
 
 from env.patch_task import DEPTH_GRID, MAX_WIPES_PER_SPILL
 from env.task import DEPTH_RANGE, LAMBDA_FORCE, N_STAINS, nominal_force, predicted_unsafe
-from learning.patch_models import LATENT_CHANNELS, conv, read_mask, up
+from learning.patch_models import LATENT_CHANNELS, SpatialDecoder, SpatialEncoder, conv, read_mask, up
 
 HMAX = N_STAINS * MAX_WIPES_PER_SPILL          # longest possible history
 FREQS = (1.0, 2.0, 4.0, 8.0)
@@ -187,3 +187,30 @@ def plan_action(wm: SpatialWorldModel, dec, stats: LatentMapStats, z: torch.Tens
     best = gain.argmax(axis=1)
     action = np.where(gain[np.arange(k), best] > 0, depths[best], 0.0)
     return action, {"removed_share": share, "gain": gain, "depths": depths, "now": now.cpu().numpy()}
+
+
+def load_patch_encoder(path, device) -> tuple[SpatialEncoder, SpatialDecoder]:
+    """The frozen spatial encoder and mask decoder saved by scripts/train_patch_encoder.py."""
+    ck = torch.load(path, map_location=device, weights_only=False)
+    enc, dec = SpatialEncoder().to(device), SpatialDecoder().to(device)
+    enc.load_state_dict(ck["encoder"])
+    dec.load_state_dict(ck["decoder"])
+    for m in (enc, dec):
+        m.eval()
+        for p in m.parameters():
+            p.requires_grad_(False)
+    return enc, dec
+
+
+def load_world_model(path, device) -> tuple[SpatialWorldModel, LatentMapStats, dict]:
+    """A world model saved by scripts/train_patch_world_model.py, its latent statistics, and the patch layout
+    (layout on the latent grid, one-hot patch masks at image resolution, grid = (n_lines, n_segments))."""
+    ck = torch.load(path, map_location=device, weights_only=False)
+    wm = SpatialWorldModel(history=bool(ck["history"])).to(device).eval()
+    wm.load_state_dict(ck["model"])
+    stats = LatentMapStats(ck["latent_mean"].to(device), ck["latent_std"].to(device))
+    grid = (int(ck["patch_grid"][0]), int(ck["patch_grid"][1]))
+    geometry = {"layout": torch.from_numpy(latent_layout(ck["patch_image"])).to(device),
+                "onehot": torch.from_numpy(patch_onehot(ck["patch_image"], grid[0] * grid[1])).to(device),
+                "grid": grid}
+    return wm, stats, geometry

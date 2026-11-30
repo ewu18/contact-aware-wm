@@ -30,7 +30,6 @@ _objective.from_argv()        # --f-max / --lambda-force, before env.task is imp
 from env.physics_cache import _SPAWN, DEPTH_STEP  # noqa: E402
 from env.task import F_MAX, LAMBDA_FORCE, N_STAINS  # noqa: E402
 
-TEST_SEED = 20261130
 SETTINGS = ["oracle_J", "oracle_d95", "probe_memory", "probe", "stained_deep", "blind_deep"]
 NAMES = {"oracle_J": "oracle (max J)", "oracle_d95": "oracle (95 %)", "probe_memory": "probe + memory",
          "probe": "probe and deepen", "stained_deep": "deep, stained only", "blind_deep": "deep, everywhere"}
@@ -75,14 +74,12 @@ def main() -> None:
     args = ap.parse_args()
 
     from env.patch_cache import ensure_patch_cache
-    from env.patch_task import MAX_WIPES_PER_SPILL
+    from env.patch_task import MAX_WIPES_PER_SPILL, test_tables
     max_wipes = args.max_wipes or MAX_WIPES_PER_SPILL
     ensure_patch_cache(args.step, args.workers)
     print(f"Objective: F_max = {F_MAX:g} N, lambda = {LAMBDA_FORCE:g} per N; up to {max_wipes} wipes per spill")
 
-    rng = np.random.default_rng(TEST_SEED)
-    tables = [(int(rng.integers(2**31 - 1)), [int(x) for x in rng.integers(0, 2**31 - 1, N_STAINS)])
-              for _ in range(args.tables)]
+    tables = test_tables(args.tables)
     jobs = [(s, tau_seed, seeds) for s in args.settings for tau_seed, seeds in tables]
     t0 = time.perf_counter()
     with ProcessPoolExecutor(max_workers=args.workers, initializer=_init, initargs=(args.step, max_wipes),

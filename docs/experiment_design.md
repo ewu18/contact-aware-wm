@@ -419,6 +419,23 @@ action drawn as depth planes, and a memory map pooled over the evidence maps of 
 the table; output is the next latent, decoded to the predicted stain mask. The planner applies the
 oracle's per-patch rule to the predicted next frame.
 
+First world models (`scripts/train_patch_world_model.py`, 24656 training wipes, 20 epochs; C 7.6 min,
+D 28 min on an RTX 5060). Offline, on 400 unseen tables (all schedules; the near_oracle wipes in the
+validation set inflate the validation errors, a like-for-like split was added afterwards):
+
+| next-frame error (stain left per patch / stain before) | no change | C | D |
+|---|---|---|---|
+| no history (first wipe of the table) | 0.550 | 0.175 | 0.176 |
+| later wipes on the first spill | 0.478 | 0.093 | 0.028 |
+| wipes on spills 2-3 | 0.545 | 0.123 | 0.027 |
+| same three rows on training tables | | 0.082 / 0.053 / 0.060 | 0.080 / 0.023 / 0.018 |
+
+Planner vs. the oracle on 300 validation states: same wipe/skip choice on 98.1 % (C) and 99.1 % (D)
+of the patches; mean absolute depth difference on shared patches 0.36 cm (C) and 0.16 cm (D), and
+with history 0.28-0.38 cm (C) vs. 0.09-0.10 cm (D). Without history both are at about 0.40 cm.
+Open: how much of the train / validation gap is memorized tables, and whether the offline advantage
+of D carries over to the closed-loop score (`scripts/evaluate_patch.py`).
+
 Planned comparison: the same 2 x 2 (policy / world model, without / with history) with image-in,
 image-out models; an added ablation where the history carries only the scalar removed fraction
 (the current design) against the image history, which measures what vision contributes; the

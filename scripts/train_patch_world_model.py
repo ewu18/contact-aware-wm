@@ -14,8 +14,10 @@ Offline checks:
   1. Next-frame prediction. Error of the predicted stain left per patch, summed over the patches and
      divided by the stain before the wipe (0 = perfect; "no change" scores the removed fraction),
      for wipes without history, later wipes on the first spill, and wipes on spills 2-3; the same on
-     training tables, to see whether a model memorizes tables instead of using the history.
-     Expected: C and D equal without history; D better with it.
+     training tables, to see whether a model memorizes tables instead of using the history. Both
+     sets are restricted to the schedules used for training: near_oracle wipes succeed more often
+     than a model that cannot see tau may predict, so they would inflate the validation error only.
+     Expected: C and D equal without history; D better with it; training and validation close.
   2. Planning. The planner's action from each model against the oracle that knows the tau map
      (oracle_J in the dataset): agreement on which patches to wipe, and the depth error on the patches
      both wipe. Expected: D's depths follow the oracle's once there is history; C's cannot.
@@ -23,6 +25,7 @@ A figure with predicted next frames is saved next to the models.
 
 Usage:
     python scripts/train_patch_world_model.py                       # data/patch_v1, runs/patch_encoder
+    python scripts/train_patch_world_model.py --eval-only           # repeat the checks with the saved models
     python scripts/train_patch_world_model.py --data data/patch_dev --epochs 2 --plan-states 20
 """
 import argparse
@@ -38,23 +41,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.camera_noise import add_camera_noise_torch  # noqa: E402
 from learning.data import split_episodes  # noqa: E402
 from learning.patch_data import patch_frame_cache  # noqa: E402
-from learning.patch_models import SpatialDecoder, SpatialEncoder, read_mask  # noqa: E402
+from learning.patch_models import read_mask  # noqa: E402
 from learning.patch_world_model import (HMAX, LatentMapStats, SpatialWorldModel, action_planes,  # noqa: E402
-                                        latent_layout, patch_onehot, plan_action, predicted_mask)
+                                        latent_layout, load_patch_encoder, patch_onehot, plan_action,
+                                        predicted_mask)
 
 LATENT_LOSS_WEIGHT = 0.1
-
-
-def load_patch_encoder(path, device):
-    ck = torch.load(path, map_location=device, weights_only=False)
-    enc, dec = SpatialEncoder().to(device), SpatialDecoder().to(device)
-    enc.load_state_dict(ck["encoder"])
-    dec.load_state_dict(ck["decoder"])
-    for m in (enc, dec):
-        m.eval()
-        for p in m.parameters():
-            p.requires_grad_(False)
-    return enc, dec
 
 
 @torch.no_grad()
@@ -193,6 +185,7 @@ def main() -> None:
     ap.add_argument("--plan-states", type=int, default=300, help="validation states for the planning check")
     ap.add_argument("--out", default="runs")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--eval-only", action="store_true", help="load the saved models and only run the checks")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -220,7 +213,13 @@ def main() -> None:
     z_sample = encode_frames(enc, cache["images"][sample], device, gen)
     stats = LatentMapStats(z_sample.mean(dim=(0, 2, 3)), z_sample.std(dim=(0, 2, 3)).clamp(min=1e-3))
     del z_sample
-    z = torch.stack([encode_frames(enc, cache["images"], device, gen, stats) for _ in range(args.noise_draws)])
+    saved = {}
+    if args.eval_only:                       # the models were trained with the statistics stored next to them
+        saved = {n: torch.load(Path(args.out) / f"patch_wm_{n}" / "wm.pt", map_location=device, weights_only=False)
+                 for n in ("C", "D")}
+        stats = LatentMapStats(saved["C"]["latent_mean"].to(device), saved["C"]["latent_std"].to(device))
+    n_draws = 1 if args.eval_only else args.noise_draws      # the checks use draw 0 only
+    z = torch.stack([encode_frames(enc, cache["images"], device, gen, stats) for _ in range(n_draws)])
     print(f"encoded {z.shape[1]} frames under {z.shape[0]} noise draw(s) in {time.perf_counter() - t0:.0f} s "
           f"({z.numel() * 2 / 2**30:.1f} GB of latents on {z.device})")
     pairs = PatchPairs(cache, z, device)
@@ -236,6 +235,10 @@ def main() -> None:
 
     models = {}
     for name, history in (("C", False), ("D", True)):
+        if args.eval_only:
+            models[name] = SpatialWorldModel(history=history).to(device).eval()
+            models[name].load_state_dict(saved[name]["model"])
+            continue
         print(f"\nTraining world model {name} ({'with' if history else 'without'} history)")
         models[name] = train_wm(history, pairs, train_p, dec, stats, args, device)
         out = Path(args.out) / f"patch_wm_{name}"
@@ -246,10 +249,15 @@ def main() -> None:
 
     # ----- check 1: next-frame prediction -----
     rng = np.random.default_rng(args.seed)
-    train_sample = rng.choice(train_p, size=min(len(train_p), len(val_p)), replace=False)
+    val_same = val_p[~np.isin(cache["episode_schedule"][pair_ep[val_p]], excluded)]
+    val_other = val_p[np.isin(cache["episode_schedule"][pair_ep[val_p]], excluded)]
+    train_sample = rng.choice(train_p, size=min(len(train_p), len(val_same)), replace=False)
     print("\nCheck 1: next-frame prediction, error of the predicted stain left per patch / stain before the wipe")
     print(f"  {'':<40} {'wipes':>6} {'no change':>10} {'C':>8} {'D':>8}")
-    for label, idx in (("validation tables", val_p), ("training tables", np.sort(train_sample))):
+    sets = [("validation tables, training schedules", val_same), ("training tables", np.sort(train_sample))]
+    if len(val_other):
+        sets.append((f"validation tables, {' / '.join(excluded)} only", val_other))
+    for label, idx in sets:
         errs = {n: prediction_errors(models[n], pairs, idx, dec, stats, onehot) for n in models}
         print(f"  {label}:")
         for k, kn in enumerate(kind_names):
