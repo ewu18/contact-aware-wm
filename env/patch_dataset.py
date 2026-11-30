@@ -25,6 +25,7 @@ File format (one .npz per episode, T wipes):
   removed_fraction, mean_force, max_avg_force (T,) float32;  n_strokes (T,) int16
   amount_before, amount_after (T, n, n) float16       stain amounts on the grid (privileged)
   tau_map                     (n, n) float32          hidden thresholds (privileged)
+  patch_index                 (n, n) int8             patch that each grid cell belongs to (layout, not privileged)
   cleaned (N_STAINS,) float32, schedule, tau_seed, stain_seeds, n_lines, n_segments
 """
 
@@ -126,6 +127,7 @@ def collect_patch_episode(env, plan: dict, decide=None) -> dict:
     for record, (a_j, a_95) in zip(episode["records"], labels):
         record["oracle_J"], record["oracle_d95"] = a_j, a_95
     episode["n_lines"], episode["n_segments"] = env.n_lines, env.n_segments
+    episode["patch_index"] = env.patch_index
     return episode
 
 
@@ -153,6 +155,7 @@ def save_patch_episode(path: str | Path, episode: dict, schedule: str = "") -> N
         amount_before=stack("amount_before", np.float16, (n, n)),
         amount_after=stack("amount_after", np.float16, (n, n)),
         tau_map=episode["tau_map"].astype(np.float32),
+        patch_index=episode["patch_index"].astype(np.int8),
         cleaned=np.array(episode["cleaned"], dtype=np.float32),
         schedule=np.array(schedule),
         tau_seed=np.int64(episode["tau_seed"]),
