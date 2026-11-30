@@ -264,6 +264,16 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   that knows the new limit does. A higher force price (lambda 0.08) is not a clean test yet: there the
   myopic per-wipe J puts the optimum (91 % removal) right at the 10 % stopping threshold, and
   Bayes-greedy (-0.36) falls below the fixed demonstrator (-0.28; F -0.04). Main test: F_max = 16 N.
+- **Result with F_max = 16 N** (same 100 tables; no model retrained): B -0.26, B mean16 -0.28, D -0.26,
+  D decode -0.05, E -0.03, F +0.58, Bayes-greedy +0.26. F - E +0.60 (0.14): adapting to the new limit is
+  worth a lot. Under the original objective D decode - B mean16 was -0.05 (0.04); now +0.22 (0.06),
+  and D - B mean16 went from -0.22 (0.05) to +0.02 (0.05): the planners gain on the policies when the
+  objective changes (`compare_objectives.py` gives the paired difference in differences). They stay far
+  below Bayes-greedy (D decode -0.31, D -0.51): on the hardest tables (tau 13-16 N, score -2.4 to -2.7
+  vs. -0.9 for Bayes) they keep wiping at the limit after a failure, about 0.7-0.8 cm deeper than Bayes,
+  which gives up with a near-zero wipe. That needs accurate predictions for repeated wipes at a depth
+  that has already failed, a situation the training data (collected under the 22 N limit, where the
+  next wipe after a failure was usually deeper) barely contains.
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
