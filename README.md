@@ -58,6 +58,7 @@ print(info["removed_fraction"], info["mean_force"])
 | `env/camera_noise.py` | Camera noise model (pixel noise and exposure jitter) applied when images are observed, and a `WipeEnv` wrapper for evaluation |
 | `env/patch_env.py` | Spatial task `PatchWipeEnv`: hidden tau map (2-3 regions), action = one depth per patch (6 x 3), one independent stroke per patch, larger stains |
 | `env/patch_task.py` | Spatial task: episodes, score, and reference deciders (oracles that know the tau map, probe-and-deepen, fixed depth) |
+| `env/patch_dataset.py` | Spatial task: data-collection schedules, oracle labels for every wipe, episode file format |
 | `env/patch_cache.py` | Physics cache for the spatial task: one MuJoCo stroke per (patch, depth); `CachedPatchWipeEnv` |
 | `env/dataset.py` | Episode file format (`save_episode` / `load_episode`) and the data-collection depth schedules |
 | `env/physics_cache.py` | Precomputed wipe physics: one MuJoCo wipe per depth (0–3 cm every 0.1 mm), linear interpolation in between; `CachedWipeEnv` has the same interface as `WipeEnv` (see *Fast physics* below) |
@@ -98,6 +99,7 @@ Each script prints its checks and saves figures under `outputs/`.
 | `scripts/check_physics_cache.py` | Physics cache vs. MuJoCo on the same seeds: bit-identical on grid depths, interpolation error between them, episode scores |
 | `scripts/check_patch_env.py` | Spatial task: coverage of the patches, spills vs. tau regions, patch cache vs. MuJoCo, demo figure |
 | `scripts/patch_references.py` | Spatial task: scores of the reference deciders, and what location, outcome, memory and tau are each worth |
+| `scripts/generate_patch_dataset.py` | Spatial task: parallel, resumable dataset generation with a summary |
 
 ## Generating data
 

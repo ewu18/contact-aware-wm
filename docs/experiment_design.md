@@ -378,6 +378,34 @@ left; score = spills cleaned - lambda * total force. Reference deciders without 
 depth), probe-and-deepen per patch with perfect knowledge of where the stain is (with and without
 memory across spills), and the deepest safe depth on the stained patches or on every patch.
 
+Reference results (200 test tables, 0.1 mm cache, F_max 22 N, lambda 0.05; score max 3):
+
+| reference | knows | score | cleaned / spill | wipes / spill | strokes / wipe | total force |
+|---|---|---|---|---|---|---|
+| oracle (max J) | tau map, stain | +2.111 +- 0.01 | 0.964 | 1.00 | 6.8 | 15.6 N |
+| oracle (95 %) | tau map, stain | +1.879 +- 0.02 | 0.973 | 1.00 | 9.1 | 20.8 N |
+| probe + memory | stain | +1.489 +- 0.03 | 0.968 | 1.57 | 8.0 | 28.3 N |
+| probe and deepen | stain | +1.152 +- 0.05 | 0.974 | 2.02 | 8.0 | 35.4 N |
+| deep, stained patches | stain | +1.400 +- 0.01 | 0.998 | 1.00 | 9.1 | 31.9 N |
+| deep, every patch | nothing | -0.167 +- 0.00 | 0.999 | 1.00 | 18.0 | 63.3 N |
+
+Paired differences on the same tables: seeing where the stain is +1.567 +- 0.013 (deep on stained
+patches vs. everywhere); naive per-patch probing is WORSE than always pressing deep on the stained
+patches, -0.247 +- 0.053 (starting at 1.5 cm fails on most patches and every retry costs another
+stroke); memory across spills +0.337 +- 0.023; knowing tau +0.622 +- 0.024 over probe + memory and
++0.71 over pressing deep. So a learned model has to beat +1.40 (no inference at all) and has about
+0.7 to gain, and a per-patch rule does not get there: the gain must come from generalizing over a
+region (one patch's outcome says something about its neighbours and about the next spill there).
+The oracles never need a second wipe; the probing references use up to three, so four wipes per
+spill are enough. Cache check on the same machine: grid depths 12/12 bit-identical; continuous
+depths max error 1.1e-3 in removed fraction and 0.105 in a single cell's stain (0.64 before the
+contact-time ramp); 8.96 s vs. 4.0 ms per action.
+
+Data collection (`env/patch_dataset.py`, `scripts/generate_patch_dataset.py`): schedules probe 40 %,
+random 30 % (random subsets of all patches at random depths), uniform 15 %, near_oracle 15 %
+(excluded where the action would give tau away); every wipe is labelled with both oracle actions
+for its state.
+
 Planned comparison: the same 2 x 2 (policy / world model, without / with history) with image-in,
 image-out models; an added ablation where the history carries only the scalar removed fraction
 (the current design) against the image history, which measures what vision contributes; the
