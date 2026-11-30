@@ -93,6 +93,7 @@ class WipeEnv:
         self.tau = stain_cfg.tau
         self.q_home = self.ctrl.arm_q(self.data)
         self.q_park = self.model.key_qpos[self.park_key][self.ctrl.arm_qpos].copy()
+        self.on_step = None   # optional callback(force) after every physics step of a wipe (visualization)
 
     # ----- public API -----
     def reset(self, tau: float, stain_seed: int | None = None, amount: np.ndarray | None = None) -> np.ndarray:
@@ -210,4 +211,6 @@ class WipeEnv:
                     on_table_started = True
                 if on_table_started:
                     forces.append(force)
+                if self.on_step is not None:
+                    self.on_step(force)
         return np.array(forces), other

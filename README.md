@@ -73,6 +73,7 @@ print(info["removed_fraction"], info["mean_force"])
 | `scripts/collect_on_policy.py` | Collects episodes with world model D choosing the depths (plus exploration), for data aggregation |
 | `scripts/closed_loop_regret.py` | Replays the evaluation episodes and judges each closed-loop decision against the Bayes choice for the same history |
 | `scripts/compare_objectives.py` | Difference in differences between two evaluations of the same tables under different objectives |
+| `scripts/watch_episode.py` | Renders an evaluation episode as a video (robot wiping the stain, overhead image, numbers) or shows it in the MuJoCo viewer |
 | `scripts/analyze_eval.py` | Breaks the evaluation results down: score into cleaning and force cost, per stain, and by tau |
 | `scripts/generate_fast_dataset.py` | Development only: same episode format from the measured response curve, without physics (seconds instead of hours) |
 | `experiments/toy_check.py` | Scalar (non-image) version of the 2 x 2 comparison, to validate the design |
