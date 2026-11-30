@@ -1,0 +1,2 @@
+# uv writes the lock file with LF line endings; keep it that way on Windows checkouts too
+uv.lock text eol=lf
