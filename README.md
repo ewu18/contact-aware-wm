@@ -13,27 +13,25 @@ next.
 
 ## Setup
 
-Python 3.10+ (tested with 3.12 and MuJoCo 4.0.1). Run everything from the repository root.
-
-Windows (PowerShell):
-
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1   # if blocked: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
-pip install -r requirements.txt
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128   # GPU build (RTX 50 series needs CUDA 12.8+)
-git clone --depth 1 https://github.com/google-deepmind/mujoco_menagerie.git
-```
-
-Linux / macOS:
+The environment is managed with [uv](https://docs.astral.sh/uv/) and locked in `uv.lock`: Python 3.12,
+MuJoCo 4.0.1, PyTorch 2.11.0 (CUDA 12.8 build, needs NVIDIA driver >= 570) and every transitive
+dependency at an exact version. Windows and Linux are supported. Run everything from the repository root.
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-git clone --depth 1 https://github.com/google-deepmind/mujoco_menagerie.git
+uv sync                                       # creates .venv with exactly the locked versions
+uv run python scripts/fetch_menagerie.py      # Franka Panda model at the pinned Menagerie commit
+uv run python scripts/check_install.py mujoco_menagerie/franka_emika_panda/scene.xml
 ```
 
+Run scripts with `uv run python scripts/...`, or activate `.venv` first
+(`.venv\Scripts\Activate.ps1` on Windows, `source .venv/bin/activate` on Linux) and use `python` as before.
+After a `git pull` that changes `uv.lock`, run `uv sync` again. To change a dependency, edit
+`pyproject.toml`, run `uv lock`, and commit both files.
+
 On a headless Linux server, set `MUJOCO_GL=egl` for offscreen rendering.
+
+Same versions do not mean bit-identical numbers across machines: different GPUs and CPUs round floating
+point differently, so evaluation scores agree within their standard errors, not to the last digit.
 
 ## Quick start
 

@@ -1,0 +1,58 @@
+[project]
+name = "contact-aware-wm"
+version = "0.1.0"
+description = "Learning contact-aware visual world models from action outcomes (CS 2883R final project)"
+readme = "README.md"
+requires-python = "==3.12.*"
+# Direct dependencies, pinned to the versions that produced the reported results.
+dependencies = [
+    "mujoco==4.0.1",
+    "numpy==2.5.5",
+    "matplotlib==3.11.2",
+    "pillow==13.0.0",
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "imageio",          # videos only (scripts/watch_episode.py)
+    "imageio-ffmpeg",   # videos only
+]
+
+[tool.uv]
+package = false
+# Windows (development laptop) and Linux (GPU server); macOS is not supported.
+environments = ["sys_platform == 'win32'", "sys_platform == 'linux'"]
+# Transitive dependencies, pinned to the same environment.
+constraint-dependencies = [
+    "contourpy==1.4.0",
+    "cycler==0.12.1",
+    "filelock==4.2.4",
+    "fonttools==4.69.1",
+    "fsspec==2026.9.0",
+    "glfw==2.11.0",
+    "jinja2==3.1.6",
+    "kiwisolver==1.5.1",
+    "markupsafe==3.0.3",
+    "mpmath==1.3.0",
+    "mujoco-core==4.0.1",
+    "mujoco-studio==4.0.1",
+    "mujoco-studio-wasm==4.0.1",
+    "networkx==3.7",
+    "packaging==26.4",
+    "pyopengl==3.1.10",
+    "pyparsing==3.3.3",
+    "python-dateutil==4.0.0",
+    "setuptools==78.1.0",
+    "sympy==1.14.0",
+    "typing-extensions==4.16.0",
+    "tzdata==2026.6",
+    "websockets==17.4",
+]
+
+# CUDA 12.8 builds of PyTorch (needed for RTX 50 series; NVIDIA driver >= 570).
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }

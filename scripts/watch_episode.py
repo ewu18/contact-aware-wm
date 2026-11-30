@@ -25,7 +25,7 @@ Usage:
     python scripts/watch_episode.py --table 3 --settings D B C        # one video per setting
     python scripts/watch_episode.py --table 3 --settings D --viewer   # live viewer
     python scripts/watch_episode.py --table 3 --settings D B --f-max 16 --out runs/videos_fmax16
-Needs imageio and imageio-ffmpeg for videos (pip install imageio imageio-ffmpeg).
+Videos use imageio and imageio-ffmpeg (both in the locked environment).
 """
 import argparse
 import sys
