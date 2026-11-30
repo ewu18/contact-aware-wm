@@ -5,7 +5,8 @@ models and with the references of env/patch_task.py, using cached physics. The l
 the images through the noisy camera (each image noised once, when captured) and their own past
 actions. One process: with cached physics the time goes into the models, which run on the GPU.
 
-Settings: C, D (world model + planner, without / with the spatial memory), Ds (the ablation whose
+Settings: A, B (Diffusion Policy without / with the spatial memory; Amed, Bmed use the per-patch median
+of 8 samples), C, D (world model + planner, without / with the spatial memory), Ds (the ablation whose
 memory holds only the depths and one removed fraction per wipe) and the references
 oracle_J, oracle_d95, probe_memory, probe, stained_deep, blind_deep.
 
@@ -35,12 +36,20 @@ from env.patch_cache import CachedPatchWipeEnv, ensure_patch_cache  # noqa: E402
 from env.physics_cache import DEPTH_STEP  # noqa: E402
 from env.task import F_MAX, LAMBDA_FORCE, N_STAINS  # noqa: E402
 
-LEARNED = ["C", "D", "Ds"]
+WORLD_MODELS = ["C", "D", "Ds"]
+POLICIES = {"A": ("A", "sample"), "B": ("B", "sample"), "Amed": ("A", "median"), "Bmed": ("B", "median")}
+LEARNED = ["A", "B", "Amed", "Bmed"] + WORLD_MODELS
 REFERENCES = ["oracle_J", "oracle_d95", "probe_memory", "probe", "stained_deep", "blind_deep"]
-NAMES = {"C": "C  WM", "D": "D  WM + memory", "Ds": "Ds WM + scalar mem.", "oracle_J": "oracle (max J)", "oracle_d95": "oracle (95 %)",
+NAMES = {"A": "A  DP", "B": "B  DP + memory", "Amed": "A  DP, median of 8", "Bmed": "B  DP + mem., median",
+         "C": "C  WM", "D": "D  WM + memory", "Ds": "Ds WM + scalar mem.", "oracle_J": "oracle (max J)", "oracle_d95": "oracle (95 %)",
          "probe_memory": "probe + memory", "probe": "probe and deepen", "stained_deep": "deep, stained only",
          "blind_deep": "deep, everywhere"}
-PAIRS = [("D", "C", "memory, with a world model"), ("D", "Ds", "spatial memory vs. scalar outcomes"),
+PAIRS = [("B", "A", "memory, with a direct policy"), ("D", "C", "memory, with a world model"),
+         ("D", "B", "world model vs. direct policy, both with memory"),
+         ("D", "Bmed", "world model vs. direct policy (median of 8), both with memory"),
+         ("C", "A", "world model vs. direct policy, both without memory"),
+         ("B", "stained_deep", "B vs. no inference at all"),
+         ("D", "Ds", "spatial memory vs. scalar outcomes"),
          ("Ds", "C", "scalar-outcome memory vs. none"), ("D", "stained_deep", "D vs. no inference at all"),
          ("D", "probe_memory", "D vs. per-patch probing with memory"), ("oracle_J", "D", "what knowing tau would still add"),
          ("C", "stained_deep", "C vs. no inference at all")]
@@ -67,8 +76,13 @@ def main() -> None:
     ap.add_argument("--step", type=float, default=DEPTH_STEP, help="cache grid step (m); for testing only")
     args = ap.parse_args()
 
+    def model_file(setting: str) -> Path:
+        if setting in POLICIES:
+            return Path(args.wm_dir) / f"patch_policy_{POLICIES[setting][0]}" / "policy.pt"
+        return Path(args.wm_dir) / f"patch_wm_{setting}" / "wm.pt"
+
     if args.settings is None:
-        args.settings = [s for s in LEARNED if (Path(args.wm_dir) / f"patch_wm_{s}" / "wm.pt").exists()] + REFERENCES
+        args.settings = [s for s in LEARNED if model_file(s).exists()] + REFERENCES
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "objective.json").write_text(json.dumps({"f_max": F_MAX, "lambda_force": LAMBDA_FORCE, "physics": "cached"}))
@@ -83,9 +97,12 @@ def main() -> None:
     for setting in args.settings:
         t0 = time.perf_counter()
         learned = None
-        if setting in LEARNED:
+        if setting in POLICIES:
+            from learning.patch_deciders import PatchPolicyDecider
+            learned = PatchPolicyDecider(str(model_file(setting)), args.encoder, mode=POLICIES[setting][1], device=device)
+        elif setting in WORLD_MODELS:
             from learning.patch_deciders import PatchWorldModelDecider
-            learned = PatchWorldModelDecider(str(Path(args.wm_dir) / f"patch_wm_{setting}" / "wm.pt"), args.encoder, device)
+            learned = PatchWorldModelDecider(str(model_file(setting)), args.encoder, device)
         for tau_seed, stain_seeds in tables:
             if learned is not None:
                 torch.manual_seed(tau_seed)
@@ -126,12 +143,14 @@ def main() -> None:
             d = np.array([by[a][k]["score"] - by[b][k]["score"] for k in by[a]])
             se = d.std(ddof=1) / np.sqrt(len(d))
             print(f"  {NAMES[a]:<18} - {NAMES[b]:<20} {d.mean():>+7.3f} +- {se:.3f}  (z {d.mean() / max(se, 1e-9):+.1f})   {what}")
-    if "D" in by and "C" in by:
-        print("\nBy spill (cleaned share of the spill, wipes used on it):")
-        for k in range(N_STAINS):
-            print(f"  spill {k + 1}: cleaned  C {np.mean([r['cleaned'][k] for r in by['C'].values()]):.3f}  "
-                  f"D {np.mean([r['cleaned'][k] for r in by['D'].values()]):.3f};  wipes  "
-                  f"C {np.mean([r['wipes'][k] for r in by['C'].values()]):.2f}  D {np.mean([r['wipes'][k] for r in by['D'].values()]):.2f}")
+    shown = [s for s in args.settings if s in LEARNED]
+    if shown:
+        print("\nBy spill (cleaned share of the spill / wipes used on it):")
+        print(f"  {'':<22}" + "".join(f"{'spill ' + str(k + 1):>16}" for k in range(N_STAINS)))
+        for s in shown:
+            print(f"  {NAMES[s]:<22}" + "".join(
+                f"{np.mean([r['cleaned'][k] for r in by[s].values()]):>10.3f} /{np.mean([r['wipes'][k] for r in by[s].values()]):>4.2f}"
+                for k in range(N_STAINS)))
     print(f"\nSaved {out / 'results.json'}")
 
 

@@ -456,6 +456,18 @@ history can already see in the current image where the stain is and where it res
 force cost shared over 18 patches, pressing somewhat too deep is cheap. Next: the scalar-memory
 ablation Ds, and the same evaluation under changed objectives (lower safety limit, higher force price).
 
+Decision (2026-11-30, both authors): keep this setting (invisible tau regions) for now. A variant
+where the regions are visible table materials with hidden thresholds was prototyped on the branch
+`table-materials` (it answers the objection that one table should have one coefficient, and makes
+perception and appearance-based generalization part of the task) and is not merged.
+
+Diffusion Policies (`learning/patch_policy.py`, `scripts/train_patch_policy.py`): A (no history) and
+B (spatial memory, same memory architecture as D, trained with the policy) output the 18 depths
+directly. Per-patch features are pooled from a convolutional feature map of the current latent (and
+the memory map); the denoiser is a small transformer over the 18 patch tokens. Labels are the
+oracle_J actions; near_oracle episodes are excluded. Evaluated with one sample (A, B) and with the
+per-patch median of 8 samples (Amed, Bmed).
+
 Planned comparison: the same 2 x 2 (policy / world model, without / with history) with image-in,
 image-out models; an added ablation where the history carries only the scalar removed fraction
 (the current design) against the image history, which measures what vision contributes; the

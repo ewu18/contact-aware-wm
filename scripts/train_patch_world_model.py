@@ -125,6 +125,54 @@ class PatchPairs:
                 "hist": self.history(p, k)}
 
 
+KIND_NAMES = ["no history (first wipe of the table)", "later wipes on the first spill", "wipes on spills 2-3"]
+
+
+def split_pairs(cache: dict, seed: int, excluded: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Train / validation split by episode (the encoder's split): (train wipes, validation wipes, train
+    episodes, validation episodes). Training wipes leave out the episodes of the excluded schedules."""
+    n_ep = int(cache["episode"].max()) + 1
+    train_ep, val_ep = split_episodes(n_ep, seed=seed)
+    keep_ep = train_ep[~np.isin(cache["episode_schedule"][train_ep], excluded)]
+    pair_ep = cache["pair_episode"]
+    return np.flatnonzero(np.isin(pair_ep, keep_ep)), np.flatnonzero(np.isin(pair_ep, val_ep)), train_ep, val_ep
+
+
+def wipe_kinds(cache: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Per wipe: its kind (index into KIND_NAMES) and the frame at the start of its spill (the planner and
+    the oracle measure shares of the spill against it)."""
+    pair_ep = cache["pair_episode"]
+    spill_start = np.zeros(len(pair_ep), dtype=np.int64)
+    for p in range(len(pair_ep)):
+        same = p > 0 and pair_ep[p] == pair_ep[p - 1] and cache["pair_stain"][p] == cache["pair_stain"][p - 1]
+        spill_start[p] = spill_start[p - 1] if same else cache["pair_before"][p]
+    first_of_episode = np.r_[True, pair_ep[1:] != pair_ep[:-1]]
+    return np.where(first_of_episode, 0, np.where(cache["pair_stain"] == 0, 1, 2)), spill_start
+
+
+def encode_dataset(cache: dict, enc, device, seed: int, n_draws: int, train_ep: np.ndarray,
+                   stats: LatentMapStats | None = None) -> tuple[torch.Tensor, LatentMapStats]:
+    """Normalized half-precision latents of every frame under n_draws camera-noise draws, (draws, N, C, S, S),
+    and the latent statistics (computed on a sample of training frames unless given)."""
+    gen = torch.Generator(device=device).manual_seed(seed)
+    train_frames = np.flatnonzero(np.isin(cache["episode"], train_ep))
+    sample = np.sort(np.random.default_rng(seed).choice(train_frames, size=min(4000, len(train_frames)), replace=False))
+    z_sample = encode_frames(enc, cache["images"][sample], device, gen)     # always drawn, so draw 0 is the same either way
+    if stats is None:
+        stats = LatentMapStats(z_sample.mean(dim=(0, 2, 3)), z_sample.std(dim=(0, 2, 3)).clamp(min=1e-3))
+    del z_sample
+    return torch.stack([encode_frames(enc, cache["images"], device, gen, stats) for _ in range(n_draws)]), stats
+
+
+def saved_stats(out: str | Path, device) -> LatentMapStats | None:
+    """Latent statistics of the first saved spatial model in `out` (all models share them), if any."""
+    for path in sorted(Path(out).glob("patch_*/*.pt")):
+        ck = torch.load(path, map_location=device, weights_only=False)
+        if "latent_mean" in ck:
+            return LatentMapStats(ck["latent_mean"].to(device), ck["latent_std"].to(device))
+    return None
+
+
 def train_wm(name: str, pairs: PatchPairs, train_p: np.ndarray, dec, stats, args, device, n_patches: int) -> SpatialWorldModel:
     wm = SpatialWorldModel(history=SPECS[name], n_patches=n_patches).to(device)
     opt = torch.optim.AdamW(wm.parameters(), lr=args.lr, weight_decay=1e-4)
@@ -209,42 +257,23 @@ def main() -> None:
     onehot = torch.from_numpy(patch_onehot(cache["patch_image"], n_patches)).to(device)
 
     pair_ep = cache["pair_episode"]
-    n_ep = int(cache["episode"].max()) + 1
-    train_ep, val_ep = split_episodes(n_ep, seed=args.seed)       # same split as the encoder
     excluded = [s for s in args.exclude_schedules.split(",") if s]
-    keep_ep = train_ep[~np.isin(cache["episode_schedule"][train_ep], excluded)]
-    train_p = np.flatnonzero(np.isin(pair_ep, keep_ep))
-    val_p = np.flatnonzero(np.isin(pair_ep, val_ep))
-    print(f"{len(pair_ep)} wipes from {n_ep} episodes; training on {len(train_p)} wipes of {len(keep_ep)} episodes "
+    train_p, val_p, train_ep, val_ep = split_pairs(cache, args.seed, excluded)
+    print(f"{len(pair_ep)} wipes from {len(train_ep) + len(val_ep)} episodes; training on {len(train_p)} wipes "
           f"(excluded schedules: {excluded or 'none'}), validating on {len(val_p)} wipes of {len(val_ep)} episodes; device: {device}")
 
     t0 = time.perf_counter()
-    gen = torch.Generator(device=device).manual_seed(args.seed)
-    train_frames = np.flatnonzero(np.isin(cache["episode"], train_ep))
-    sample = np.sort(np.random.default_rng(args.seed).choice(train_frames, size=min(4000, len(train_frames)), replace=False))
-    z_sample = encode_frames(enc, cache["images"][sample], device, gen)
-    stats = LatentMapStats(z_sample.mean(dim=(0, 2, 3)), z_sample.std(dim=(0, 2, 3)).clamp(min=1e-3))
-    del z_sample
     to_train = [] if args.eval_only else list(args.models)
     saved = {n: torch.load(Path(args.out) / f"patch_wm_{n}" / "wm.pt", map_location=device, weights_only=False)
              for n in SPECS if n not in to_train and (Path(args.out) / f"patch_wm_{n}" / "wm.pt").exists()}
-    if saved:                                # all models share the latent statistics of the first training run
-        first = next(iter(saved.values()))
-        stats = LatentMapStats(first["latent_mean"].to(device), first["latent_std"].to(device))
     n_draws = args.noise_draws if to_train else 1            # the checks use draw 0 only
-    z = torch.stack([encode_frames(enc, cache["images"], device, gen, stats) for _ in range(n_draws)])
+    # all spatial models share the latent statistics of the first training run
+    z, stats = encode_dataset(cache, enc, device, args.seed, n_draws, train_ep, saved_stats(args.out, device))
     print(f"encoded {z.shape[1]} frames under {z.shape[0]} noise draw(s) in {time.perf_counter() - t0:.0f} s "
           f"({z.numel() * 2 / 2**30:.1f} GB of latents on {z.device})")
     pairs = PatchPairs(cache, z, device, dec, stats)
-
-    # frame at the start of the spill each wipe belongs to (the planner measures shares against it)
-    spill_start = np.zeros(len(pair_ep), dtype=np.int64)
-    for p in range(len(pair_ep)):
-        same = p > 0 and pair_ep[p] == pair_ep[p - 1] and cache["pair_stain"][p] == cache["pair_stain"][p - 1]
-        spill_start[p] = spill_start[p - 1] if same else cache["pair_before"][p]
-    first_of_episode = np.r_[True, pair_ep[1:] != pair_ep[:-1]]
-    kind = np.where(first_of_episode, 0, np.where(cache["pair_stain"] == 0, 1, 2))
-    kind_names = ["no history (first wipe of the table)", "later wipes on the first spill", "wipes on spills 2-3"]
+    kind, spill_start = wipe_kinds(cache)
+    kind_names = KIND_NAMES
 
     models = {}
     for name, history in SPECS.items():

@@ -69,6 +69,7 @@ print(info["removed_fraction"], info["mean_force"])
 | `scripts/train_patch_encoder.py` | Spatial task: trains the encoder + decoder and checks what it reads per patch (stain amount, removed fraction) |
 | `learning/patch_world_model.py` | Spatial task: action planes, spatial memory of past wipes, world model predicting the next latent map, per-patch planner reading the predicted next frame |
 | `scripts/train_patch_world_model.py` | Spatial task: trains world models C (no history) and D (spatial memory); offline checks of next-frame prediction and of the planner against the oracle |
+| `learning/patch_policy.py`, `scripts/train_patch_policy.py` | Spatial task: Diffusion Policies A (no history) and B (spatial memory) over the 18 depths, imitating the oracle; offline check of their actions against the oracle |
 | `learning/patch_deciders.py`, `scripts/evaluate_patch.py` | Spatial task: world-model decider (images and own past actions only) and closed-loop evaluation on the test tables, with the references alongside |
 | `scripts/train_encoder.py` | Trains the encoder + mask decoder and checks that the latent reads the action outcome |
 | `learning/policy.py` | Diffusion Policy (DDPM over the depth) with the same encoder and history features as world model D |
