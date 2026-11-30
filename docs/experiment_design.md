@@ -433,8 +433,28 @@ validation set inflate the validation errors, a like-for-like split was added af
 Planner vs. the oracle on 300 validation states: same wipe/skip choice on 98.1 % (C) and 99.1 % (D)
 of the patches; mean absolute depth difference on shared patches 0.36 cm (C) and 0.16 cm (D), and
 with history 0.28-0.38 cm (C) vs. 0.09-0.10 cm (D). Without history both are at about 0.40 cm.
-Open: how much of the train / validation gap is memorized tables, and whether the offline advantage
-of D carries over to the closed-loop score (`scripts/evaluate_patch.py`).
+Open: how much of the train / validation gap is memorized tables.
+
+First closed-loop results (`scripts/evaluate_patch.py`, 200 test tables, noisy camera, F_max 22 N,
+lambda 0.05; identical on a rerun):
+
+| setting | score | cleaned / spill | wipes / spill | strokes / wipe | total force |
+|---|---|---|---|---|---|
+| C (world model, no history) | +1.915 +- 0.02 | 0.937 | 1.28 | 5.5 | 17.9 N |
+| D (world model + spatial memory) | +2.022 +- 0.01 | 0.947 | 1.12 | 6.2 | 16.4 N |
+| oracle (max J) | +2.111 | 0.964 | 1.00 | 6.8 | 15.6 N |
+| probe + memory | +1.489 | 0.968 | 1.57 | 8.0 | 28.3 N |
+| deep, stained patches | +1.400 | 0.998 | 1.00 | 9.1 | 31.9 N |
+
+Paired: D - C +0.108 +- 0.006 (z 18.8); D - deep +0.623 +- 0.014; D - probe + memory +0.533 +- 0.024;
+oracle - D +0.089 +- 0.004; C - deep +0.515 +- 0.016. By spill: on the first spill C and D are equal
+(cleaned 0.936 / 0.935, wipes 1.27 / 1.28); on spills 2 and 3 D cleans more (0.952, 0.955 vs. 0.934,
+0.940) with fewer wipes (1.06, 1.02 vs. 1.32, 1.24). So D closes 87 % of the gap between no inference
+(+1.40) and the oracle (+2.11), C 72 %; the memory is worth 0.11, all of it after the first spill.
+The effect of memory is much smaller than in the one-dimensional task (+0.95 there): a model without
+history can already see in the current image where the stain is and where it resisted, and with the
+force cost shared over 18 patches, pressing somewhat too deep is cheap. Next: the scalar-memory
+ablation Ds, and the same evaluation under changed objectives (lower safety limit, higher force price).
 
 Planned comparison: the same 2 x 2 (policy / world model, without / with history) with image-in,
 image-out models; an added ablation where the history carries only the scalar removed fraction
