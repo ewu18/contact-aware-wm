@@ -280,6 +280,13 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   policy when the limit changes; the learned world models realize about 0.24-0.27 of it (roughly 40 %),
   and lose the rest on the hardest tables (D - Bayes-greedy changes by -0.41 (0.11), D decode by -0.37
   (0.09)).
+- **Result with F_max = 14 N** (same tables, no retraining): B -1.05, B mean16 -1.03, D -0.41, D decode
+  -0.27, E -0.93, F +0.33, Bayes-greedy +0.08. Scores across limits 22 / 16 / 14 N: B mean16 +0.48 /
+  -0.28 / -1.03; D +0.27 / -0.26 / -0.41; D decode +0.43 / -0.05 / -0.27; Bayes-greedy +0.37 / +0.26 /
+  +0.08. The tighter the limit, the larger the planners' lead over the policies (D decode - B mean16:
+  -0.05, +0.22, about +0.76). At 14 N the world models do give up on hopeless tables: in key experiment
+  1 (one stain per tau_B), D and D decode switch to a near-zero wipe for tau_B >= 13 N, as the greedy
+  oracle F does, while B keeps wiping at the limit (1.75 cm).
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
