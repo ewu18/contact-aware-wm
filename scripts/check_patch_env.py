@@ -2,7 +2,7 @@
 
 Builds the patch cache if it is missing, then:
   1. coverage: with every patch wiped, every cell that can hold stain is touched by a stroke;
-  2. spills and tau maps: stain area, and how many tau regions lie under one spill;
+  2. spills and table tops: stain area, and how many materials lie under one spill;
   3. cache vs. MuJoCo on the same tables, spills and actions: bit-identical for depths on the cache
      grid, interpolation error for continuous depths;
   4. time per action;
@@ -23,7 +23,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.patch_cache import CachedPatchWipeEnv, ensure_patch_cache  # noqa: E402
-from env.patch_env import PatchWipeEnv, random_spill, random_tau_map  # noqa: E402
+from env.patch_env import PatchWipeEnv, TableTop, random_spill  # noqa: E402
 from env.physics_cache import _SPAWN, DEPTH_STEP  # noqa: E402
 
 _W = {}
@@ -70,7 +70,7 @@ def demo_figure(step: float, out: Path) -> None:
     image2, info2 = env.step(second)
     fig, ax = plt.subplots(1, 6, figsize=(18, 3.4))
     ax[0].imshow(env.tau_map, vmin=4, vmax=16, cmap="viridis")
-    ax[0].set_title("hidden tau map (4-16 N), grid frame")
+    ax[0].set_title("hidden tau per material (4-16 N), grid frame")
     ax[1].imshow(image0)
     ax[1].set_title("image before")
     ax[2].imshow(image1)
@@ -108,7 +108,7 @@ def main() -> None:
     k = int(np.argmin(np.abs(depths - 0.015)))
     n_patches = len(list(path.glob("contact_time_*.npy")))
     with ProcessPoolExecutor(max_workers=1, mp_context=_SPAWN) as pool:
-        n_lines, n_segments, n, margin, crops, full_contact = pool.submit(_layout).result()
+        n_lines, n_segments, n, margin, crops, full_contact, cells, center, half = pool.submit(_layout).result()
     passes = np.zeros((n, n), dtype=int)
     for p in range(n_patches):
         passes[crops[p]] += np.load(path / f"contact_time_{p:02d}.npy", mmap_mode="r")[k] >= full_contact
@@ -122,12 +122,12 @@ def main() -> None:
     area, regions = [], []
     for s in range(300):
         spill = random_spill(n, np.random.default_rng([args.seed, s]), margin)
-        tau = random_tau_map(n, np.random.default_rng([args.seed, 10_000 + s]))
+        table = TableTop(np.random.default_rng([args.seed, 10_000 + s]), center, half)
         area.append(np.mean(spill > 0.05))
-        regions.append(len(np.unique(tau[spill > 0.5])))
+        regions.append(len(np.unique(table.material(cells)[spill > 0.5])))
     regions = np.array(regions)
     print(f"2. Spills (300): area {np.mean(area):.2f} of the workspace (min {np.min(area):.2f}, max {np.max(area):.2f}); "
-          f"tau regions under a spill: one {np.mean(regions == 1):.2f}, two {np.mean(regions == 2):.2f}, "
+          f"materials under a spill: one {np.mean(regions == 1):.2f}, two {np.mean(regions == 2):.2f}, "
           f"three {np.mean(regions == 3):.2f}")
 
     # 3. cache vs. MuJoCo
@@ -171,7 +171,9 @@ def main() -> None:
 def _layout() -> tuple:
     env = PatchWipeEnv()
     margin = int(np.ceil(env.scene.pad_radius / env.stain_cfg.resolution))
-    return env.n_lines, env.n_segments, env.field.n, margin, env.crops, env.patch_cfg.contact_ramp[1]
+    cells = np.stack(env.field.cell_centers(), axis=-1)
+    return (env.n_lines, env.n_segments, env.field.n, margin, env.crops, env.patch_cfg.contact_ramp[1],
+            cells, env.scene.workspace_center_xy, env.scene.workspace_half_size)
 
 
 if __name__ == "__main__":

@@ -2,8 +2,11 @@
 
 What changes with respect to WipeEnv (one tau per table, one depth per wipe):
 
-  * The cleaning threshold is a map tau(x, y): the table is split into a few regions, each with its
-    own tau. The map belongs to the table and is shared by all stains on it.
+  * The table top is made of two or three visibly different materials (inlaid panels: the camera sees
+    their colour and pattern). Each material has its own cleaning threshold tau, drawn per table and
+    independent of what the material looks like: the image shows WHERE the materials are, only the
+    outcome of a wipe shows HOW HARD each one is on this table. The same material can occur in two
+    separate panels. The layout belongs to the table and is shared by all stains on it.
   * An action is a small depth image: the workspace is divided into n_lines x n_segments patches
     (default 6 x 3) and the action gives one depth per patch; depth <= 0 skips the patch.
   * Each patch is wiped by its own short stroke: the arm starts from the reset state, moves above the
@@ -57,23 +60,57 @@ class PatchConfig:
     crop_margin: int = 3           # cells added around the area a stroke can touch
 
 
-def random_tau_map(n: int, rng: np.random.Generator, n_regions: int | None = None,
-                   tau_range: tuple = TAU_RANGE) -> np.ndarray:
-    """Piecewise-constant tau map on an n x n grid: 2 or 3 regions with straight boundaries.
+# What a table material can look like: name, base colour (RGB), pattern. tau does not depend on the look.
+LOOKS = [("oak", (206, 172, 128), "grain"), ("laminate", (226, 224, 214), "plain"),
+         ("stone", (158, 162, 166), "speckle"), ("slate", (132, 148, 164), "speckle"),
+         ("tile", (170, 192, 160), "checker")]
 
-    Regions are the Voronoi cells of random seed points (kept at least 0.3 n apart so that no region
-    is a sliver); each region draws its tau uniformly from tau_range.
-    """
-    k = int(rng.integers(2, 4)) if n_regions is None else n_regions
-    while True:
-        seeds = rng.uniform(0.1 * n, 0.9 * n, size=(k, 2))
-        d = np.linalg.norm(seeds[:, None] - seeds[None], axis=-1)
-        if k == 1 or d[np.triu_indices(k, 1)].min() >= 0.3 * n:
-            break
-    taus = rng.uniform(*tau_range, size=k)
-    ii, jj = np.meshgrid(np.arange(n) + 0.5, np.arange(n) + 0.5, indexing="ij")
-    dist = (ii[..., None] - seeds[:, 0]) ** 2 + (jj[..., None] - seeds[:, 1]) ** 2
-    return taus[np.argmin(dist, axis=-1)]
+
+class TableTop:
+    """Material layout of one table: 2-4 panels (Voronoi cells of seed points, straight boundaries) made
+    of 2-3 materials, each material with its own look and its own hidden tau."""
+
+    def __init__(self, rng: np.random.Generator, center_xy, half_size: float, tau_range: tuple = TAU_RANGE):
+        center = np.asarray(center_xy, dtype=float)
+        k = int(rng.integers(2, 5))                       # panels
+        m = int(rng.integers(2, min(k, 3) + 1))           # materials
+        while True:
+            self.seeds = center + rng.uniform(-0.8, 0.8, size=(k, 2)) * half_size
+            d = np.linalg.norm(self.seeds[:, None] - self.seeds[None], axis=-1)
+            if d[np.triu_indices(k, 1)].min() >= 0.6 * half_size:    # no slivers
+                break
+        self.panel_material = np.concatenate([rng.permutation(m), rng.integers(0, m, size=k - m)])
+        self.looks = [int(i) for i in rng.choice(len(LOOKS), size=m, replace=False)]
+        self.tau = rng.uniform(*tau_range, size=m)        # per material, independent of its look
+        self.grain_angle = rng.uniform(0, np.pi, size=m)
+        self.texture_seed = int(rng.integers(2**31 - 1))
+
+    def material(self, xy: np.ndarray) -> np.ndarray:
+        """Material index at table points (..., 2)."""
+        d = ((np.asarray(xy)[..., None, :] - self.seeds) ** 2).sum(-1)
+        return self.panel_material[np.argmin(d, axis=-1)]
+
+    def image(self, xy: np.ndarray, shade: np.ndarray) -> np.ndarray:
+        """Table appearance at the table points seen by every pixel, xy (H, W, 2). shade (H, W, 3) is the
+        renderer's lighting of a plain table (relative to its mean). Returns float RGB (H, W, 3)."""
+        mat = self.material(xy)
+        rng = np.random.default_rng(self.texture_seed)
+        speckle = rng.normal(0.0, 7.0, size=mat.shape)
+        out = np.zeros(mat.shape + (3,))
+        for i, look in enumerate(self.looks):
+            _, rgb, pattern = LOOKS[look]
+            detail = np.zeros(mat.shape)
+            if pattern == "grain":                        # stripes about 1.2 cm apart, slightly wavy
+                u = xy[..., 0] * np.cos(self.grain_angle[i]) + xy[..., 1] * np.sin(self.grain_angle[i])
+                v = -xy[..., 0] * np.sin(self.grain_angle[i]) + xy[..., 1] * np.cos(self.grain_angle[i])
+                detail = 10.0 * np.sin(2 * np.pi * (u / 0.012 + 0.3 * np.sin(2 * np.pi * v / 0.09)))
+            elif pattern == "speckle":
+                detail = speckle
+            elif pattern == "checker":                    # 2 cm tiles
+                detail = 9.0 * (((np.floor(xy[..., 0] / 0.02) + np.floor(xy[..., 1] / 0.02)) % 2) - 0.5)
+            here = mat == i
+            out[here] = np.asarray(rgb, dtype=float) + detail[here][:, None]
+        return out * shade
 
 
 def random_spill(n: int, rng: np.random.Generator, margin_cells: int = 0, max_tries: int = 200) -> np.ndarray:
@@ -122,16 +159,44 @@ class PatchWipeEnv(WipeEnv):
         self.crops = [self._crop_of(a, b) for a, b in self.strokes]
         self.patch_index = self._patch_index_map()
         self.tau_map = np.full((self.field.n, self.field.n), float(stain_cfg.tau))
+        self.material_map = np.zeros((self.field.n, self.field.n), dtype=np.int8)
+        self.table = None                    # TableTop of the current table (None: plain table)
+        self._table_image = None             # its appearance in the overhead image (H, W, 3) uint8
 
     # ----- public API -----
     def reset(self, tau_map: np.ndarray | float | None = None, tau_seed: int | None = None,
               stain_seed: int | None = None, amount: np.ndarray | None = None) -> np.ndarray:
-        """New table: hidden tau map (given, a scalar for a uniform table, or random from tau_seed) and a stain."""
+        """New table and a stain. By default a random table top (materials, looks and hidden taus from
+        tau_seed); with tau_map (an array, or a scalar for a uniform table) a plain table with that map."""
         n = self.field.n
+        clean = self._plain_table().astype(float)
         if tau_map is None:
-            tau_map = random_tau_map(n, np.random.default_rng(tau_seed))
-        self.tau_map = np.broadcast_to(np.asarray(tau_map, dtype=float), (n, n)).copy()
+            self.table = TableTop(np.random.default_rng(tau_seed), self.scene.workspace_center_xy,
+                                  self.scene.workspace_half_size)
+            self.material_map = self.table.material(np.stack(self.field.cell_centers(), axis=-1)).astype(np.int8)
+            self.tau_map = self.table.tau[self.material_map]
+            shade = clean / clean.mean(axis=(0, 1), keepdims=True)
+            image = self.table.image(self.camera.pixel_centers_on_table(), shade)
+            self._table_image = np.clip(np.round(image), 0, 255).astype(np.uint8)
+        else:
+            self.table = None
+            self.material_map = np.zeros((n, n), dtype=np.int8)
+            self.tau_map = np.broadcast_to(np.asarray(tau_map, dtype=float), (n, n)).copy()
+            self._table_image = clean.astype(np.uint8)
         return self.new_stain(stain_seed, amount)
+
+    def render(self) -> np.ndarray:
+        """Overhead RGB image of the table top with the current stain; robot out of view."""
+        if self._table_image is None:
+            self._table_image = self._plain_table()
+        return self.painter.paint(self._table_image, self.field.amount)
+
+    def _plain_table(self) -> np.ndarray:
+        """The renderer's image of the empty, plain table (rendered once)."""
+        if self._clean_table is None:
+            self.renderer.update_scene(self.data, camera="overhead", scene_option=self.scene_option)
+            self._clean_table = self.renderer.render().copy()
+        return self._clean_table
 
     def new_stain(self, stain_seed: int | None = None, amount: np.ndarray | None = None) -> np.ndarray:
         """A new spill on the SAME table (tau map unchanged), replacing whatever is left of the old one."""
@@ -169,6 +234,7 @@ class PatchWipeEnv(WipeEnv):
             "n_strokes": int((depths > 0).sum()),
             "other_contacts": int(other),
             "tau_map": self.tau_map,
+            "material_map": self.material_map,
             "amount_before": amount_before,
             "amount_after": amount.copy(),
         }
