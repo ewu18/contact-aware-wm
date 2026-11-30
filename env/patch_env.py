@@ -12,7 +12,11 @@ What changes with respect to WipeEnv (one tau per table, one depth per wipe):
     which is what env/patch_cache.py relies on.
   * Only sliding counts: a cell accumulates force and contact time while the pad slides over it, not
     while the pad is pressed down or lifted in place (scrubbing needs motion; otherwise every stroke
-    would leave an under-cleaned disk where the force was still ramping up).
+    would leave an under-cleaned disk where the force was still ramping up). Brief contact
+    counts less: a stroke's removal in a cell is scaled by a ramp of its contact time there (0 below
+    0.05 s, full from 0.25 s; about 1 s under the middle of the pad). Cells only grazed by the rim of
+    the pad would otherwise get a pass-averaged force made of a handful of samples of an oscillating
+    signal; they lie well inside a neighbouring stroke.
   * Every stroke is its own pass of the removal rule: r = sigmoid((f_bar - tau(cell)) / w) with the
     stroke's pass-averaged force, and s <- s * (1 - r). Neighbouring strokes overlap a little so that
     no cell is missed (up to 3 cm along a line, 1.2 cm between lines); cells in an overlap are wiped by
@@ -49,6 +53,7 @@ class PatchConfig:
     slide_speed: float = 0.03      # m/s, mean speed along a stroke (the zig-zag's 24 cm in 8 s)
     end_inset: float = 0.015       # m: strokes stop this far from an inner patch boundary (the pad's
                                    # round end still reaches past the boundary, so no cell is missed)
+    contact_ramp: tuple = (0.05, 0.25)   # s of sliding contact on a cell: no removal below, full removal above
     crop_margin: int = 3           # cells added around the area a stroke can touch
 
 
@@ -147,11 +152,8 @@ class PatchWipeEnv(WipeEnv):
         for p in np.flatnonzero(depths > 0):
             phys = self._stroke_physics(int(p), float(depths[p]))
             crop = self.crops[p]
-            covered = phys["contact_time"] > 0
-            f_bar = phys["force_time"][covered] / phys["contact_time"][covered]
-            r = removal_fraction(f_bar, self.tau_map[crop][covered], self.stain_cfg.width)
             sub = amount[crop]                       # view: the stroke is its own pass of the removal rule
-            sub[covered] = sub[covered] * (1.0 - r)
+            sub *= 1.0 - self.stroke_removal(phys, self.tau_map[crop])
             forces[p] = phys["slide_force"]
             peak = max(peak, phys["max_avg_force"])
             other += phys["other_contacts"]
@@ -172,6 +174,18 @@ class PatchWipeEnv(WipeEnv):
         }
         self.field.reset_accumulators()
         return self.render(), info
+
+    def stroke_removal(self, phys: dict, tau: np.ndarray) -> np.ndarray:
+        """Fraction removed in each cell of a stroke's crop: sigmoid((f_bar - tau) / w), scaled by the
+        contact-time ramp (0 where the stroke barely touched the cell)."""
+        t0, t1 = self.patch_cfg.contact_ramp
+        contact = phys["contact_time"]
+        covered = contact > t0
+        r = np.zeros(contact.shape)
+        f_bar = phys["force_time"][covered] / contact[covered]
+        weight = np.clip((contact[covered] - t0) / (t1 - t0), 0.0, 1.0)
+        r[covered] = weight * removal_fraction(f_bar, tau[covered], self.stain_cfg.width)
+        return r
 
     def action_image(self, action) -> np.ndarray:
         """The action as a depth per stain-grid cell (each cell takes the depth of the patch it belongs to)."""

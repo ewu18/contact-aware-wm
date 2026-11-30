@@ -354,11 +354,16 @@ Design (`env/patch_env.py`, defaults in parentheses):
   within ~3 cm of the line ends, where the depth changes while the pad stays pressed; independent
   strokes avoid this, and their physics depends on (patch, depth) only, so it can be cached exactly.
 - **Only sliding counts** toward a cell's force and contact time (otherwise each stroke leaves an
-  under-cleaned disk where the force was still ramping up during the press).
+  under-cleaned disk where the force was still ramping up during the press). **Brief contact counts
+  less**: a stroke's removal in a cell is scaled by a ramp of its contact time (0 below 0.05 s, full
+  from 0.25 s; about 1 s under the middle of the pad). Cells grazed by the rim of the pad for a few
+  hundredths of a second had a pass-averaged force made of a handful of samples of an oscillating
+  signal (differences above 0.5 N between neighbouring depths, against <= 0.3 N elsewhere); a hard
+  contact-time threshold instead of the ramp made cells flip in and out between neighbouring depths.
 - **Each stroke is its own pass** of the removal rule with the cell's `tau`. Strokes stop 1.5 cm
   before inner patch boundaries; the round pad still covers every cell (0 of 14400 stain-area cells
-  untouched), 60 % of the cells are wiped by one stroke and 40 % by two (line overlap 1.2 cm, stroke
-  ends). On a uniform table with all patches at one depth this removes somewhat more than the zig-zag
+  without a full-strength stroke), 66 % of the cells are wiped by one stroke and 34 % by two (line
+  overlap 1.2 cm, stroke ends). On a uniform table with all patches at one depth this removes somewhat more than the zig-zag
   did near the threshold (e.g. `tau` = 12 N, 1.5 cm: 0.38 vs. 0.28) at the same force (11.1 N).
 - **Cost.** Force of an action = sum of the strokes' mean sliding forces / number of patches, so a
   uniform action costs what the zig-zag wipe did and skipping patches saves in proportion.
@@ -366,6 +371,12 @@ Design (`env/patch_env.py`, defaults in parentheses):
   two or three tau regions.
 - **Physics cache** (`env/patch_cache.py`): 18 x 301 strokes; exact on grid depths, interpolated
   between. `scripts/check_patch_env.py` compares it with MuJoCo.
+
+Episode (`env/patch_task.py`): one table, three spills, up to 4 wipes per spill, stop below 10 %
+left; score = spills cleaned - lambda * total force. Reference deciders without learning
+(`scripts/patch_references.py`): oracles that know the tau map (per patch: maximize J, or the 95 %
+depth), probe-and-deepen per patch with perfect knowledge of where the stain is (with and without
+memory across spills), and the deepest safe depth on the stained patches or on every patch.
 
 Planned comparison: the same 2 x 2 (policy / world model, without / with history) with image-in,
 image-out models; an added ablation where the history carries only the scalar removed fraction

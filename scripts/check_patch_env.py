@@ -108,13 +108,13 @@ def main() -> None:
     k = int(np.argmin(np.abs(depths - 0.015)))
     n_patches = len(list(path.glob("contact_time_*.npy")))
     with ProcessPoolExecutor(max_workers=1, mp_context=_SPAWN) as pool:
-        n_lines, n_segments, n, margin, crops = pool.submit(_layout).result()
+        n_lines, n_segments, n, margin, crops, full_contact = pool.submit(_layout).result()
     passes = np.zeros((n, n), dtype=int)
     for p in range(n_patches):
-        passes[crops[p]] += np.load(path / f"contact_time_{p:02d}.npy", mmap_mode="r")[k] > 0
+        passes[crops[p]] += np.load(path / f"contact_time_{p:02d}.npy", mmap_mode="r")[k] >= full_contact
     inner = passes[margin:n - margin, margin:n - margin]
     print(f"1. Coverage ({n_lines} x {n_segments} patches, all wiped): {(inner == 0).sum()} of {inner.size} stain-area "
-          f"cells untouched; wiped once {np.mean(inner == 1):.2f}, twice {np.mean(inner == 2):.2f}, "
+          f"cells without a full-strength stroke; wiped once {np.mean(inner == 1):.2f}, twice {np.mean(inner == 2):.2f}, "
           f"more {np.mean(inner > 2):.2f}")
     ok &= (inner == 0).sum() == 0
 
@@ -171,7 +171,7 @@ def main() -> None:
 def _layout() -> tuple:
     env = PatchWipeEnv()
     margin = int(np.ceil(env.scene.pad_radius / env.stain_cfg.resolution))
-    return env.n_lines, env.n_segments, env.field.n, margin, env.crops
+    return env.n_lines, env.n_segments, env.field.n, margin, env.crops, env.patch_cfg.contact_ramp[1]
 
 
 if __name__ == "__main__":
