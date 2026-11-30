@@ -102,7 +102,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", default="data/v0")
     parser.add_argument("--summary-only", action="store_true")
-    parser.add_argument("--physics", choices=["mujoco", "cached"], default="mujoco",
+    parser.add_argument("--physics", choices=["mujoco", "cached"], default="cached",
                         help="mujoco: simulate every wipe; cached: precomputed physics (env/physics_cache.py)")
     args = parser.parse_args()
     out = Path(args.out)

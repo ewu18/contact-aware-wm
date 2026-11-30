@@ -214,7 +214,7 @@ def main() -> None:
     ap.add_argument("--only-ke1", action="store_true", help="run key experiment 1 only")
     ap.add_argument("--f-max", type=float, default=None, help="test-time safety limit (N); default 22")
     ap.add_argument("--lambda-force", type=float, default=None, help="test-time force price (per N); default 0.05")
-    ap.add_argument("--physics", choices=["mujoco", "cached"], default="mujoco",
+    ap.add_argument("--physics", choices=["mujoco", "cached"], default="cached",
                     help="mujoco: simulate every wipe; cached: precomputed physics (env/physics_cache.py)")
     args = ap.parse_args()
     out = Path(args.out)

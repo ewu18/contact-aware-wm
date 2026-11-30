@@ -304,6 +304,34 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
   a penalty of 1.0 is too cautious (0.35). Would need the same change for every planner.
 
+## Physics cache (2026-11-30)
+
+Profiling (Yanchuan) showed a wipe takes about 5-6 s on one core, of which `mj_step` is only ~13 %;
+the rest is Python (impedance controller ~49 %, stain accumulation ~13 %, contact reading ~11 %).
+Without physical parking the physics of a wipe depends on the depth only: same reset state, same
+path, the stain only records force and contact time, and `tau` enters only the removal sigmoid after
+the wipe (verified: same depth with different `tau`, stains or a preceding wipe gives bit-identical
+force grids). `env/physics_cache.py` therefore runs one MuJoCo wipe per depth on a 0.1 mm grid (301
+wipes, 2.2 min on 14 workers) and interpolates between neighbouring depths; the removal rule, the
+statistics and the rendering are the same code as before. Checks:
+
+- `scripts/check_physics_cache.py` (same seeds, cache vs. MuJoCo): wipes at grid depths 20/20
+  bit-identical; between grid depths max error 4.7e-4 in removed fraction, 0.007 N in mean force,
+  0.09 N in the 0.5 s peak force; 40 episodes with the data-collection schedules: identical wipes in
+  40/40, episode score difference mean 1.1e-4, max 4.9e-4. 5.96 s vs. 2.2 ms per wipe.
+- 22 N evaluation rerun with the cache (`runs/eval_cached`, 0.6 min instead of 35-50 min) vs. the
+  MuJoCo evaluation `runs/eval`, paired by table: C, D, Ddec, G, I (depths on the planners' grid)
+  identical on 100/100 tables. The policies choose continuous depths, so one interpolated wipe changes
+  the images they see and their later samples; their mean scores differ by -0.003 (A), -0.005 (Amean),
+  -0.007 (B), -0.004 (Bmean), each within 1.3 standard errors of the paired difference, against the
+  method differences of 0.2 and more that the conclusions rest on.
+
+Consequence for the report: in all experiments MuJoCo acts as a fixed table from depth to per-cell
+contact force; the hidden `tau` acts only through our removal rule. The conclusions are about
+inferring `tau` from images of action outcomes; they do not rest on the contact dynamics themselves,
+which also makes the simulator choice (Isaac vs. MuJoCo) immaterial. The demos (`physical_park=True`,
+`scripts/watch_episode.py`) still simulate every wipe.
+
 ## Order of work
 
 1. Toy (non-image) check: scalar version of world model + history and of the policy, using the

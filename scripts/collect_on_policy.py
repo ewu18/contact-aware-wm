@@ -103,7 +103,7 @@ def main() -> None:
     ap.add_argument("--explore-std", type=float, default=0.003, help="m (0.3 cm)")
     ap.add_argument("--seed", type=int, default=31)
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
-    ap.add_argument("--physics", choices=["mujoco", "cached"], default="mujoco",
+    ap.add_argument("--physics", choices=["mujoco", "cached"], default="cached",
                     help="mujoco: simulate every wipe; cached: precomputed physics (env/physics_cache.py)")
     args = ap.parse_args()
     out = Path(args.out)

@@ -120,13 +120,16 @@ on the planners' 0.05 cm grid are grid nodes, where the cache is bit-identical t
 
 ```bash
 uv run python scripts/check_physics_cache.py                 # builds the cache, then compares with MuJoCo
-uv run python scripts/evaluate.py --physics cached ...       # also generate_dataset.py, collect_on_policy.py
+uv run python scripts/evaluate.py ...                         # cached by default; --physics mujoco to simulate
 ```
 
 The cache directory is named by a hash of the compiled model, the wipe configuration, the stain grid,
 the MuJoCo version and the source of the physics modules, so any change to the physics triggers a
 rebuild. Physical parking (`WipeConfig(physical_park=True)`) and the videos of `scripts/watch_episode.py`
-always simulate. Results reported before the cache existed were produced with `--physics mujoco`.
+always simulate. `generate_dataset.py`, `collect_on_policy.py` and `evaluate.py` use the cache by
+default (`--physics mujoco` simulates every wipe). Results reported before the cache existed were
+produced with MuJoCo; rerunning the 22 N evaluation with the cache reproduced them (see
+`docs/experiment_design.md`, *Physics cache*).
 
 ## Main design choices
 
