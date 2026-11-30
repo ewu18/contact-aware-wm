@@ -5,7 +5,8 @@ models and with the references of env/patch_task.py, using cached physics. The l
 the images through the noisy camera (each image noised once, when captured) and their own past
 actions. One process: with cached physics the time goes into the models, which run on the GPU.
 
-Settings: C, D (world model + planner, without / with the spatial memory) and the references
+Settings: C, D (world model + planner, without / with the spatial memory), Ds (the ablation whose
+memory holds only the depths and one removed fraction per wipe) and the references
 oracle_J, oracle_d95, probe_memory, probe, stained_deep, blind_deep.
 
 Usage:
@@ -34,12 +35,13 @@ from env.patch_cache import CachedPatchWipeEnv, ensure_patch_cache  # noqa: E402
 from env.physics_cache import DEPTH_STEP  # noqa: E402
 from env.task import F_MAX, LAMBDA_FORCE, N_STAINS  # noqa: E402
 
-LEARNED = ["C", "D"]
+LEARNED = ["C", "D", "Ds"]
 REFERENCES = ["oracle_J", "oracle_d95", "probe_memory", "probe", "stained_deep", "blind_deep"]
-NAMES = {"C": "C  WM", "D": "D  WM + memory", "oracle_J": "oracle (max J)", "oracle_d95": "oracle (95 %)",
+NAMES = {"C": "C  WM", "D": "D  WM + memory", "Ds": "Ds WM + scalar mem.", "oracle_J": "oracle (max J)", "oracle_d95": "oracle (95 %)",
          "probe_memory": "probe + memory", "probe": "probe and deepen", "stained_deep": "deep, stained only",
          "blind_deep": "deep, everywhere"}
-PAIRS = [("D", "C", "memory, with a world model"), ("D", "stained_deep", "D vs. no inference at all"),
+PAIRS = [("D", "C", "memory, with a world model"), ("D", "Ds", "spatial memory vs. scalar outcomes"),
+         ("Ds", "C", "scalar-outcome memory vs. none"), ("D", "stained_deep", "D vs. no inference at all"),
          ("D", "probe_memory", "D vs. per-patch probing with memory"), ("oracle_J", "D", "what knowing tau would still add"),
          ("C", "stained_deep", "C vs. no inference at all")]
 
@@ -53,7 +55,8 @@ def reference(setting: str, env):
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tables", type=int, default=200)
-    ap.add_argument("--settings", nargs="+", default=LEARNED + REFERENCES, choices=LEARNED + REFERENCES)
+    ap.add_argument("--settings", nargs="+", default=None, choices=LEARNED + REFERENCES,
+                    help="default: the learned models found in --wm-dir, then all references")
     ap.add_argument("--wm-dir", default="runs")
     ap.add_argument("--encoder", default="runs/patch_encoder/encoder.pt")
     ap.add_argument("--out", default="runs/patch_eval")
@@ -64,6 +67,8 @@ def main() -> None:
     ap.add_argument("--step", type=float, default=DEPTH_STEP, help="cache grid step (m); for testing only")
     args = ap.parse_args()
 
+    if args.settings is None:
+        args.settings = [s for s in LEARNED if (Path(args.wm_dir) / f"patch_wm_{s}" / "wm.pt").exists()] + REFERENCES
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "objective.json").write_text(json.dumps({"f_max": F_MAX, "lambda_force": LAMBDA_FORCE, "physics": "cached"}))

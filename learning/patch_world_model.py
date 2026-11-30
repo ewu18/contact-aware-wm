@@ -14,6 +14,10 @@ MemoryEncoder      history of wipes -> memory map. Every past wipe (latent befor
                    max, so the order does not matter) and passed through a network with a receptive
                    field over the whole table, so that evidence at one place can inform the rest of
                    its region. The history spans all spills of the table.
+ScalarMemoryEncoder  ablation ("Ds"): the history of a wipe is only its 18 depths and ONE number, the
+                   fraction of the spill it removed (read from the two images). The pooled vector is
+                   broadcast over the grid, so this memory knows how much came off but not where.
+                   It is what the one-dimensional task's models used.
 SpatialWorldModel  (latent now, action planes, [memory map]) -> latent after the wipe, as a residual.
                    The frozen decoder turns it into the predicted stain mask: the predicted next
                    frame. Trained with a per-pixel cross-entropy on that mask, its value at a pixel
@@ -103,12 +107,39 @@ class MemoryEncoder(nn.Module):
         return self.out(torch.cat([y0, x0], dim=1))
 
 
-class SpatialWorldModel(nn.Module):
-    def __init__(self, history: bool, channels: int = LATENT_CHANNELS, width: int = 64):
+class ScalarMemoryEncoder(nn.Module):
+    def __init__(self, n_patches: int, width: int = 128, out: int = MEMORY_CHANNELS):
         super().__init__()
-        self.history = history
-        self.memory = MemoryEncoder(channels) if history else None
-        n_in = channels + ACTION_CHANNELS + (MEMORY_CHANNELS if history else 0)
+        self.phi = nn.Sequential(nn.Linear(2 * n_patches + 1, width), nn.SiLU(), nn.Linear(width, width), nn.SiLU())
+        self.rho = nn.Sequential(nn.Linear(2 * width + 1, width), nn.SiLU(), nn.Linear(width, out))
+
+    def forward(self, action: torch.Tensor, r: torch.Tensor, valid: torch.Tensor, size: int) -> torch.Tensor:
+        """action (B, H, K) depths in m; r (B, H, 1) removed fraction of the spill; valid (B, H).
+        Returns a memory map (B, M, size, size) that is the same vector at every cell."""
+        e = self.phi(torch.cat([action / DEPTH_RANGE[1], (action > 0).to(action.dtype), r], dim=-1))
+        v = valid[..., None]
+        n = valid.sum(1, keepdim=True)
+        mean = (e * v).sum(1) / n.clamp(min=1)
+        peak = (e * v - (1 - v) * 1e4).max(dim=1).values * (n > 0)
+        vec = self.rho(torch.cat([mean, peak, n / HMAX], dim=1))
+        return vec[:, :, None, None].expand(-1, -1, size, size)
+
+
+def history_mode(history) -> str | None:
+    """None / False: no history; True or "image": spatial memory; "scalar": the scalar-outcome ablation."""
+    if history in (None, False, "none"):
+        return None
+    return "image" if history is True else str(history)
+
+
+class SpatialWorldModel(nn.Module):
+    def __init__(self, history, channels: int = LATENT_CHANNELS, width: int = 64, n_patches: int = 18):
+        super().__init__()
+        self.mode = history_mode(history)
+        self.history = self.mode is not None
+        self.memory = {None: lambda: None, "image": lambda: MemoryEncoder(channels),
+                       "scalar": lambda: ScalarMemoryEncoder(n_patches)}[self.mode]()
+        n_in = channels + ACTION_CHANNELS + (MEMORY_CHANNELS if self.history else 0)
         self.inp = nn.Sequential(conv(n_in, width), conv(width, width))
         self.down = conv(width, 128, 3, stride=2)        # 16 x 16
         self.mid = nn.Sequential(conv(128, 128), conv(128, 128))
@@ -118,6 +149,8 @@ class SpatialWorldModel(nn.Module):
     def encode_memory(self, hist: dict | None) -> torch.Tensor | None:
         if not self.history:
             return None
+        if self.mode == "scalar":
+            return self.memory(hist["action"], hist["r"], hist["valid"], hist["zb"].shape[-1])
         return self.memory(hist["zb"], hist["za"], hist["act"], hist["valid"])
 
     def forward(self, z: torch.Tensor, act: torch.Tensor, memory: torch.Tensor | None = None) -> torch.Tensor:
@@ -131,6 +164,15 @@ class SpatialWorldModel(nn.Module):
 def predicted_mask(wm: SpatialWorldModel, dec, stats: LatentMapStats, z, act, memory=None) -> torch.Tensor:
     """Predicted next frame as a stain mask (B, H, W), values in [0, 1] = expected stain left per pixel."""
     return torch.sigmoid(dec(stats.denorm(wm(z, act, memory))))
+
+
+@torch.no_grad()
+def read_removed_fraction(dec, stats: LatentMapStats, zb: torch.Tensor, za: torch.Tensor) -> torch.Tensor:
+    """Fraction of the spill removed by a wipe, read from its two (normalized) latents through the frozen
+    decoder: vision only. zb, za (N, C, S, S) -> (N,)."""
+    before = read_mask(torch.sigmoid(dec(stats.denorm(zb)))).sum(dim=(1, 2))
+    after = read_mask(torch.sigmoid(dec(stats.denorm(za)))).sum(dim=(1, 2))
+    return (1.0 - after / before.clamp(min=1e-6)).clamp(0, 1)
 
 
 def patch_onehot(patch_image: np.ndarray, n_patches: int) -> np.ndarray:
@@ -206,10 +248,10 @@ def load_world_model(path, device) -> tuple[SpatialWorldModel, LatentMapStats, d
     """A world model saved by scripts/train_patch_world_model.py, its latent statistics, and the patch layout
     (layout on the latent grid, one-hot patch masks at image resolution, grid = (n_lines, n_segments))."""
     ck = torch.load(path, map_location=device, weights_only=False)
-    wm = SpatialWorldModel(history=bool(ck["history"])).to(device).eval()
+    grid = (int(ck["patch_grid"][0]), int(ck["patch_grid"][1]))
+    wm = SpatialWorldModel(history=ck["history"], n_patches=grid[0] * grid[1]).to(device).eval()
     wm.load_state_dict(ck["model"])
     stats = LatentMapStats(ck["latent_mean"].to(device), ck["latent_std"].to(device))
-    grid = (int(ck["patch_grid"][0]), int(ck["patch_grid"][1]))
     geometry = {"layout": torch.from_numpy(latent_layout(ck["patch_image"])).to(device),
                 "onehot": torch.from_numpy(patch_onehot(ck["patch_image"], grid[0] * grid[1])).to(device),
                 "grid": grid}

@@ -1,7 +1,8 @@
 """Learned deciders for closed-loop evaluation of the spatial task.
 
-PatchWorldModelDecider   C / D: encodes the current image, builds the memory map from the images and
-                         actions of the earlier wipes on the table (D only), and plans with the world
+PatchWorldModelDecider   C / D / Ds: encodes the current image, builds the memory from the images and
+                         actions of the earlier wipes on the table (D: spatial memory; Ds: depths and
+                         the removed fraction read from the images only), and plans with the world
                          model (learning/patch_world_model.plan_action). It sees images and its own past
                          actions, nothing else.
 """
@@ -9,7 +10,8 @@ import numpy as np
 import torch
 
 from learning.patch_models import read_mask
-from learning.patch_world_model import HMAX, action_planes, load_patch_encoder, load_world_model, plan_action
+from learning.patch_world_model import (HMAX, action_planes, load_patch_encoder, load_world_model, plan_action,
+                                        read_removed_fraction)
 
 
 class PatchWorldModelDecider:
@@ -37,12 +39,16 @@ class PatchWorldModelDecider:
                 actions = torch.tensor(np.stack([r["action"] for r in past]), dtype=torch.float32, device=self.device)
                 act = action_planes(actions, self.geo["layout"])[None]
                 valid = torch.ones(1, len(past), device=self.device)
+                r = read_removed_fraction(self.dec, self.stats, zb[0], za[0])[None, :, None]
+                actions = actions[None]
             else:                        # no wipes yet: one padded slot
                 zb = za = torch.zeros((1, 1) + z.shape[1:], device=self.device)
                 act = torch.zeros((1, 1) + action_planes(torch.zeros(1, self.geo["onehot"].shape[0], device=self.device),
                                                          self.geo["layout"]).shape[1:], device=self.device)
                 valid = torch.zeros(1, 1, device=self.device)
-            memory = self.wm.encode_memory({"zb": zb, "za": za, "act": act, "valid": valid})
+                r = torch.zeros(1, 1, 1, device=self.device)
+                actions = torch.zeros(1, 1, self.geo["onehot"].shape[0], device=self.device)
+            memory = self.wm.encode_memory({"zb": zb, "za": za, "act": act, "valid": valid, "r": r, "action": actions})
         action, self.last_plan = plan_action(self.wm, self.dec, self.stats, z, memory, self.geo["layout"],
                                              self.geo["onehot"], self.geo["grid"], self.initial)
         return action
