@@ -406,6 +406,19 @@ random 30 % (random subsets of all patches at random depths), uniform 15 %, near
 (excluded where the action would give tau away); every wipe is labelled with both oracle actions
 for its state.
 
+Spatial encoder (`scripts/train_patch_encoder.py`, 4000 episodes, 20 epochs, noisy camera, 400 unseen
+tables): image -> 16 x 32 x 32 latent map -> decoded stain mask. Mask MAE 0.0013 (0.014 on stained
+pixels); stain amount per patch, as a share of the frame's stain, MAE 0.0043; removed fraction per
+patch read from the images vs. truth over 17831 patch-wipes: MAE 0.0079, correlation 0.9987.
+"Patch holds at least 1 % of the frame's stain": agreement 0.965, with 9 % of such patches missed
+and 0.1 % of clean patches flagged; the oracle itself skips patches below about 3 % (the stroke
+costs more than it removes), so the planner does not depend on that threshold.
+
+World model (`learning/patch_world_model.py`): inputs on the latent grid are the current latent, the
+action drawn as depth planes, and a memory map pooled over the evidence maps of all past wipes on
+the table; output is the next latent, decoded to the predicted stain mask. The planner applies the
+oracle's per-patch rule to the predicted next frame.
+
 Planned comparison: the same 2 x 2 (policy / world model, without / with history) with image-in,
 image-out models; an added ablation where the history carries only the scalar removed fraction
 (the current design) against the image history, which measures what vision contributes; the

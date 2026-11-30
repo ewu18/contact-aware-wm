@@ -67,6 +67,8 @@ print(info["removed_fraction"], info["mean_force"])
 | `learning/data.py`, `learning/models.py` | Frame cache with pixel-aligned stain masks; shared image encoder and stain-mask decoder |
 | `learning/patch_data.py`, `learning/patch_models.py` | Spatial task: frame cache with pixel-aligned masks, tau maps and patch layout; spatial encoder (image -> 16 x 32 x 32 latent map) and mask decoder |
 | `scripts/train_patch_encoder.py` | Spatial task: trains the encoder + decoder and checks what it reads per patch (stain amount, removed fraction) |
+| `learning/patch_world_model.py` | Spatial task: action planes, spatial memory of past wipes, world model predicting the next latent map, per-patch planner reading the predicted next frame |
+| `scripts/train_patch_world_model.py` | Spatial task: trains world models C (no history) and D (spatial memory); offline checks of next-frame prediction and of the planner against the oracle |
 | `scripts/train_encoder.py` | Trains the encoder + mask decoder and checks that the latent reads the action outcome |
 | `learning/policy.py` | Diffusion Policy (DDPM over the depth) with the same encoder and history features as world model D |
 | `learning/world_model.py` | History encoder, latent world model with an outcome head, and the depth planner |

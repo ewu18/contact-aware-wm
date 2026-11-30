@@ -1,0 +1,323 @@
+"""Train the spatial world models C (no history) and D (with the spatial memory), and check them offline.
+
+Both use the frozen spatial encoder and mask decoder from scripts/train_patch_encoder.py. A training
+sample is a logged wipe: (latent before, action, history of earlier wipes on the table) -> latent
+after. Loss: per-pixel cross-entropy between the decoded predicted mask (the predicted next frame)
+and the true mask after the wipe, plus a small MSE between the predicted and the encoded latent.
+
+near_oracle episodes are excluded from training: that schedule chooses its depths from the hidden tau
+map, so its actions give tau away (see scripts/train_world_model.py). Validation uses episodes
+(tables) never seen in training. Every frame is encoded under --noise-draws camera-noise draws; a
+training sample picks one at random, checks use draw 0.
+
+Offline checks:
+  1. Next-frame prediction. Error of the predicted stain left per patch, summed over the patches and
+     divided by the stain before the wipe (0 = perfect; "no change" scores the removed fraction),
+     for wipes without history, later wipes on the first spill, and wipes on spills 2-3; the same on
+     training tables, to see whether a model memorizes tables instead of using the history.
+     Expected: C and D equal without history; D better with it.
+  2. Planning. The planner's action from each model against the oracle that knows the tau map
+     (oracle_J in the dataset): agreement on which patches to wipe, and the depth error on the patches
+     both wipe. Expected: D's depths follow the oracle's once there is history; C's cannot.
+A figure with predicted next frames is saved next to the models.
+
+Usage:
+    python scripts/train_patch_world_model.py                       # data/patch_v1, runs/patch_encoder
+    python scripts/train_patch_world_model.py --data data/patch_dev --epochs 2 --plan-states 20
+"""
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from env.camera_noise import add_camera_noise_torch  # noqa: E402
+from learning.data import split_episodes  # noqa: E402
+from learning.patch_data import patch_frame_cache  # noqa: E402
+from learning.patch_models import SpatialDecoder, SpatialEncoder, read_mask  # noqa: E402
+from learning.patch_world_model import (HMAX, LatentMapStats, SpatialWorldModel, action_planes,  # noqa: E402
+                                        latent_layout, patch_onehot, plan_action, predicted_mask)
+
+LATENT_LOSS_WEIGHT = 0.1
+
+
+def load_patch_encoder(path, device):
+    ck = torch.load(path, map_location=device, weights_only=False)
+    enc, dec = SpatialEncoder().to(device), SpatialDecoder().to(device)
+    enc.load_state_dict(ck["encoder"])
+    dec.load_state_dict(ck["decoder"])
+    for m in (enc, dec):
+        m.eval()
+        for p in m.parameters():
+            p.requires_grad_(False)
+    return enc, dec
+
+
+@torch.no_grad()
+def encode_frames(enc, images: np.ndarray, device, generator=None, stats=None, batch: int = 512) -> torch.Tensor:
+    """Latent maps of the frames under one camera-noise draw; with stats, normalized and in half precision
+    (converted batch by batch, so the full-precision latents of all frames never sit in memory at once)."""
+    out = []
+    for i in range(0, len(images), batch):
+        x = torch.from_numpy(images[i:i + batch]).to(device)
+        if generator is not None:
+            x = add_camera_noise_torch(x, generator)
+        z = enc(x)
+        out.append(z if stats is None else stats.norm(z).half())
+    return torch.cat(out)
+
+
+def history_index(pair_episode: np.ndarray) -> np.ndarray:
+    """(P, HMAX) indices of the earlier wipes of the same episode (oldest first), -1 = padding."""
+    idx = -np.ones((len(pair_episode), HMAX), dtype=np.int64)
+    start = 0
+    for p in range(len(pair_episode)):
+        if p > 0 and pair_episode[p] != pair_episode[p - 1]:
+            start = p
+        prev = list(range(start, p))[-HMAX:]
+        idx[p, :len(prev)] = prev
+    return idx
+
+
+class PatchPairs:
+    """Gathers tensors for sets of wipes. z: (draws, N, C, S, S) normalized latents (half precision)."""
+
+    def __init__(self, cache: dict, z: torch.Tensor, device):
+        self.z, self.device = z, device
+        self.pb = torch.from_numpy(cache["pair_before"])
+        self.pa = torch.from_numpy(cache["pair_after"])
+        self.action = torch.from_numpy(cache["pair_action"])
+        self.masks = torch.from_numpy(cache["masks"])
+        self.hidx = torch.from_numpy(history_index(cache["pair_episode"]))
+        self.layout = torch.from_numpy(latent_layout(cache["patch_image"])).to(device)
+
+    def latents(self, draw: torch.Tensor, frames: torch.Tensor) -> torch.Tensor:
+        return self.z[draw.to(self.z.device), frames.to(self.z.device)].to(self.device).float()
+
+    def history(self, p: torch.Tensor, draw: torch.Tensor) -> dict:
+        hi = self.hidx[p]
+        length = max(1, int((hi >= 0).sum(1).max()))
+        hi = hi[:, :length]
+        valid = hi >= 0
+        hs = hi.clamp(min=0)
+        dd = draw[:, None].expand_as(hs)
+        v = valid.to(self.device).float()
+        b = len(p)
+        act = action_planes(self.action[hs].flatten(0, 1).to(self.device), self.layout).unflatten(0, (b, length))
+        return {"zb": self.latents(dd, self.pb[hs]) * v[..., None, None, None],
+                "za": self.latents(dd, self.pa[hs]) * v[..., None, None, None],
+                "act": act * v[..., None, None, None], "valid": v}
+
+    def batch(self, p, draw: int | None = None) -> dict:
+        p = torch.as_tensor(p)
+        n_draws = self.z.shape[0]
+        k = torch.randint(0, n_draws, (len(p),)) if draw is None else torch.full((len(p),), draw, dtype=torch.long)
+        return {"z": self.latents(k, self.pb[p]), "z_next": self.latents(k, self.pa[p]),
+                "act": action_planes(self.action[p].to(self.device), self.layout),
+                "mask_before": self.masks[self.pb[p]].to(self.device).float() / 255.0,
+                "mask_after": self.masks[self.pa[p]].to(self.device).float() / 255.0,
+                "hist": self.history(p, k)}
+
+
+def train_wm(history: bool, pairs: PatchPairs, train_p: np.ndarray, dec, stats, args, device) -> SpatialWorldModel:
+    wm = SpatialWorldModel(history=history).to(device)
+    opt = torch.optim.AdamW(wm.parameters(), lr=args.lr, weight_decay=1e-4)
+    steps = args.epochs * (len(train_p) // args.batch)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=max(steps, 1))
+    rng = np.random.default_rng(args.seed + int(history))
+    t0 = time.perf_counter()
+    for epoch in range(args.epochs):
+        wm.train()
+        perm, tot = rng.permutation(train_p), np.zeros(2)
+        n_batches = len(perm) // args.batch
+        for i in range(n_batches):
+            b = pairs.batch(perm[i * args.batch:(i + 1) * args.batch])
+            z_pred = wm(b["z"], b["act"], wm.encode_memory(b["hist"]))
+            loss_mask = F.binary_cross_entropy_with_logits(dec(stats.denorm(z_pred)), b["mask_after"])
+            loss_latent = F.mse_loss(z_pred, b["z_next"])
+            loss = loss_mask + LATENT_LOSS_WEIGHT * loss_latent
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(wm.parameters(), 5.0)
+            opt.step()
+            sched.step()
+            tot += [loss_mask.item(), loss_latent.item()]
+        if epoch % 2 == 0 or epoch == args.epochs - 1:
+            print(f"  [{'D' if history else 'C'}] epoch {epoch + 1:>3}/{args.epochs}: mask BCE {tot[0] / max(n_batches, 1):.4f}, "
+                  f"latent MSE {tot[1] / max(n_batches, 1):.4f}, {time.perf_counter() - t0:.0f} s")
+    return wm.eval()
+
+
+@torch.no_grad()
+def prediction_errors(wm, pairs: PatchPairs, idx: np.ndarray, dec, stats, onehot, batch: int = 128) -> dict:
+    """Per wipe: L1 error of the predicted stain left per patch / stain before; same for 'no change'."""
+    err, base = [], []
+    for i in range(0, len(idx), batch):
+        b = pairs.batch(idx[i:i + batch], draw=0)
+        pred = read_mask(predicted_mask(wm, dec, stats, b["z"], b["act"], wm.encode_memory(b["hist"])))
+        s_pred = torch.einsum("bhw,khw->bk", pred, onehot)
+        s_after = torch.einsum("bhw,khw->bk", b["mask_after"], onehot)
+        s_before = torch.einsum("bhw,khw->bk", b["mask_before"], onehot)
+        total = s_before.sum(1).clamp(min=1e-6)
+        err.append(((s_pred - s_after).abs().sum(1) / total).cpu().numpy())
+        base.append(((s_before - s_after).abs().sum(1) / total).cpu().numpy())
+    return {"model": np.concatenate(err), "no_change": np.concatenate(base)}
+
+
+@torch.no_grad()
+def planned_actions(wm, pairs: PatchPairs, idx: np.ndarray, spill_start: np.ndarray, dec, stats, onehot, grid) -> np.ndarray:
+    """The planner's action for the state before each wipe in idx (history = the logged earlier wipes)."""
+    out = []
+    for p in idx:
+        b = pairs.batch([p], draw=0)
+        first = pairs.latents(torch.zeros(1, dtype=torch.long), torch.tensor([spill_start[p]]))
+        initial = float(read_mask(torch.sigmoid(dec(stats.denorm(first)))).sum())
+        action, _ = plan_action(wm, dec, stats, b["z"], wm.encode_memory(b["hist"]), pairs.layout, onehot, grid, initial)
+        out.append(action)
+    return np.array(out)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", default="data/patch_v1")
+    ap.add_argument("--encoder", default="runs/patch_encoder/encoder.pt")
+    ap.add_argument("--epochs", type=int, default=20)
+    ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--noise-draws", type=int, default=2)
+    ap.add_argument("--exclude-schedules", default="near_oracle", help="comma-separated; '' trains on everything")
+    ap.add_argument("--plan-states", type=int, default=300, help="validation states for the planning check")
+    ap.add_argument("--out", default="runs")
+    ap.add_argument("--seed", type=int, default=0)
+    args = ap.parse_args()
+
+    torch.manual_seed(args.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    cache = patch_frame_cache(args.data)
+    enc, dec = load_patch_encoder(args.encoder, device)
+    grid = (int(cache["patch_grid"][0]), int(cache["patch_grid"][1]))
+    n_patches = grid[0] * grid[1]
+    onehot = torch.from_numpy(patch_onehot(cache["patch_image"], n_patches)).to(device)
+
+    pair_ep = cache["pair_episode"]
+    n_ep = int(cache["episode"].max()) + 1
+    train_ep, val_ep = split_episodes(n_ep, seed=args.seed)       # same split as the encoder
+    excluded = [s for s in args.exclude_schedules.split(",") if s]
+    keep_ep = train_ep[~np.isin(cache["episode_schedule"][train_ep], excluded)]
+    train_p = np.flatnonzero(np.isin(pair_ep, keep_ep))
+    val_p = np.flatnonzero(np.isin(pair_ep, val_ep))
+    print(f"{len(pair_ep)} wipes from {n_ep} episodes; training on {len(train_p)} wipes of {len(keep_ep)} episodes "
+          f"(excluded schedules: {excluded or 'none'}), validating on {len(val_p)} wipes of {len(val_ep)} episodes; device: {device}")
+
+    t0 = time.perf_counter()
+    gen = torch.Generator(device=device).manual_seed(args.seed)
+    train_frames = np.flatnonzero(np.isin(cache["episode"], train_ep))
+    sample = np.sort(np.random.default_rng(args.seed).choice(train_frames, size=min(4000, len(train_frames)), replace=False))
+    z_sample = encode_frames(enc, cache["images"][sample], device, gen)
+    stats = LatentMapStats(z_sample.mean(dim=(0, 2, 3)), z_sample.std(dim=(0, 2, 3)).clamp(min=1e-3))
+    del z_sample
+    z = torch.stack([encode_frames(enc, cache["images"], device, gen, stats) for _ in range(args.noise_draws)])
+    print(f"encoded {z.shape[1]} frames under {z.shape[0]} noise draw(s) in {time.perf_counter() - t0:.0f} s "
+          f"({z.numel() * 2 / 2**30:.1f} GB of latents on {z.device})")
+    pairs = PatchPairs(cache, z, device)
+
+    # frame at the start of the spill each wipe belongs to (the planner measures shares against it)
+    spill_start = np.zeros(len(pair_ep), dtype=np.int64)
+    for p in range(len(pair_ep)):
+        same = p > 0 and pair_ep[p] == pair_ep[p - 1] and cache["pair_stain"][p] == cache["pair_stain"][p - 1]
+        spill_start[p] = spill_start[p - 1] if same else cache["pair_before"][p]
+    first_of_episode = np.r_[True, pair_ep[1:] != pair_ep[:-1]]
+    kind = np.where(first_of_episode, 0, np.where(cache["pair_stain"] == 0, 1, 2))
+    kind_names = ["no history (first wipe of the table)", "later wipes on the first spill", "wipes on spills 2-3"]
+
+    models = {}
+    for name, history in (("C", False), ("D", True)):
+        print(f"\nTraining world model {name} ({'with' if history else 'without'} history)")
+        models[name] = train_wm(history, pairs, train_p, dec, stats, args, device)
+        out = Path(args.out) / f"patch_wm_{name}"
+        out.mkdir(parents=True, exist_ok=True)
+        torch.save({"model": models[name].state_dict(), "history": history, "latent_mean": stats.mean.flatten().cpu(),
+                    "latent_std": stats.std.flatten().cpu(), "patch_image": cache["patch_image"],
+                    "patch_grid": cache["patch_grid"], "args": vars(args)}, out / "wm.pt")
+
+    # ----- check 1: next-frame prediction -----
+    rng = np.random.default_rng(args.seed)
+    train_sample = rng.choice(train_p, size=min(len(train_p), len(val_p)), replace=False)
+    print("\nCheck 1: next-frame prediction, error of the predicted stain left per patch / stain before the wipe")
+    print(f"  {'':<40} {'wipes':>6} {'no change':>10} {'C':>8} {'D':>8}")
+    for label, idx in (("validation tables", val_p), ("training tables", np.sort(train_sample))):
+        errs = {n: prediction_errors(models[n], pairs, idx, dec, stats, onehot) for n in models}
+        print(f"  {label}:")
+        for k, kn in enumerate(kind_names):
+            sel = kind[idx] == k
+            if sel.any():
+                print(f"    {kn:<38} {sel.sum():>6} {errs['C']['no_change'][sel].mean():>10.3f} "
+                      f"{errs['C']['model'][sel].mean():>8.3f} {errs['D']['model'][sel].mean():>8.3f}")
+        print(f"    {'all':<38} {len(idx):>6} {errs['C']['no_change'].mean():>10.3f} "
+              f"{errs['C']['model'].mean():>8.3f} {errs['D']['model'].mean():>8.3f}")
+
+    # ----- check 2: planning against the oracle that knows the tau map -----
+    plan_idx = np.sort(rng.choice(val_p, size=min(args.plan_states, len(val_p)), replace=False))
+    oracle = cache["pair_oracle_J"][plan_idx]
+    t0 = time.perf_counter()
+    plans = {n: planned_actions(models[n], pairs, plan_idx, spill_start, dec, stats, onehot, grid) for n in models}
+    print(f"\nCheck 2: planner vs. the oracle that knows the tau map, on {len(plan_idx)} validation states "
+          f"({(time.perf_counter() - t0) / (2 * len(plan_idx)):.2f} s per decision)")
+    print(f"  {'':<40} {'states':>6}   {'same wipe/skip choice':>22}   {'depth error on shared patches, cm: mean, |.|':>44}")
+    for k, kn in list(enumerate(kind_names)) + [(None, "all")]:
+        sel = np.ones(len(plan_idx), dtype=bool) if k is None else kind[plan_idx] == k
+        if not sel.any():
+            continue
+        row = f"  {kn:<40} {sel.sum():>6}  "
+        for n in models:
+            a, o = plans[n][sel], oracle[sel]
+            both = (a > 0) & (o > 0)
+            agree = np.mean((a > 0) == (o > 0))
+            diff = 100 * (a[both] - o[both]) if both.any() else np.zeros(1)
+            row += f"   {n}: {agree:.3f}, {diff.mean():+.2f}, {np.abs(diff).mean():.2f}"
+        print(row)
+    print("  (per model: share of patches with the oracle's wipe/skip choice, then mean and mean absolute depth difference)")
+
+    # ----- figure: predicted next frames -----
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return
+    with_history = val_p[kind[val_p] > 0]
+    show = with_history[np.linspace(0, len(with_history) - 1, 6).astype(int)] if len(with_history) else val_p[:6]
+    b = pairs.batch(show, draw=0)
+    with torch.no_grad():
+        preds = {n: predicted_mask(models[n], dec, stats, b["z"], b["act"], models[n].encode_memory(b["hist"])).cpu().numpy()
+                 for n in models}
+    depth_image = np.where(cache["patch_image"] >= 0, cache["pair_action"][show][:, cache["patch_image"].clip(min=0)], 0.0)
+    fig, axes = plt.subplots(6, len(show), figsize=(2.6 * len(show), 15))
+    for col, q in enumerate(show):
+        axes[0, col].imshow(cache["images"][cache["pair_before"][q]])
+        axes[0, col].set_title(f"before (wipe {int((pairs.hidx[q] >= 0).sum()) + 1} on this table)", fontsize=8)
+        axes[1, col].imshow(100 * depth_image[col], vmin=0, vmax=3, cmap="magma")
+        axes[1, col].set_title("action: depth per patch (0-3 cm)", fontsize=8)
+        axes[2, col].imshow(cache["masks"][cache["pair_after"][q]] / 255.0, vmin=0, vmax=1, cmap="gray_r")
+        axes[2, col].set_title("true stain after", fontsize=8)
+        axes[3, col].imshow(preds["C"][col], vmin=0, vmax=1, cmap="gray_r")
+        axes[3, col].set_title("predicted by C (no history)", fontsize=8)
+        axes[4, col].imshow(preds["D"][col], vmin=0, vmax=1, cmap="gray_r")
+        axes[4, col].set_title("predicted by D (with memory)", fontsize=8)
+        axes[5, col].imshow(cache["episode_tau"][pair_ep[q]].astype(np.float32), vmin=4, vmax=16, cmap="viridis")
+        axes[5, col].set_title("hidden tau map (4-16 N)", fontsize=8)
+    for ax in axes.ravel():
+        ax.set_xticks([])
+        ax.set_yticks([])
+    fig.tight_layout()
+    path = Path(args.out) / "patch_wm_D" / "prediction_check.png"
+    fig.savefig(path, dpi=90)
+    print(f"\nSaved {Path(args.out) / 'patch_wm_C' / 'wm.pt'}, {Path(args.out) / 'patch_wm_D' / 'wm.pt'} and {path}")
+
+
+if __name__ == "__main__":
+    main()
