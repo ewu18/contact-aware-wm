@@ -57,6 +57,7 @@ print(info["removed_fraction"], info["mean_force"])
 | `env/task.py` | Task constants: `TAU_RANGE`, `F_MAX`, `LAMBDA_FORCE`, `DEPTH_RANGE`, and the oracle depth `oracle_depth(tau)` |
 | `env/camera_noise.py` | Camera noise model (pixel noise and exposure jitter) applied when images are observed, and a `WipeEnv` wrapper for evaluation |
 | `env/dataset.py` | Episode file format (`save_episode` / `load_episode`) and the data-collection depth schedules |
+| `env/physics_cache.py` | Precomputed wipe physics: one MuJoCo wipe per depth (0–3 cm every 0.1 mm), linear interpolation in between; `CachedWipeEnv` has the same interface as `WipeEnv` (see *Fast physics* below) |
 | `scripts/generate_dataset.py` | Parallel dataset generation (one worker per core), resumable, with a summary and `manifest.json` |
 | `scripts/check_*.py` | One check per build step; together they form the regression test suite |
 | `learning/data.py`, `learning/models.py` | Frame cache with pixel-aligned stain masks; shared image encoder and stain-mask decoder |
@@ -91,6 +92,7 @@ Each script prints its checks and saves figures under `outputs/`.
 | `scripts/check_render.py` | Homography accuracy (< 0.25 px), arm out of view, stain round trip through the image |
 | `scripts/check_wipe.py` | Full wipes: coverage, removal, episode logging; `--compare-park` checks the photo shortcut |
 | `scripts/check_env.py` | Environment acceptance: removal vs. depth for tau = 4–18 N, linear tau shift, cost terms |
+| `scripts/check_physics_cache.py` | Physics cache vs. MuJoCo on the same seeds: bit-identical on grid depths, interpolation error between them, episode scores |
 
 ## Generating data
 
@@ -104,6 +106,27 @@ increasing (50 %: start shallow, deepen 0.2–0.8 cm per wipe), random (30 %: un
 near-oracle (20 %: the oracle's 95 % depth plus noise). The default number of workers is the CPU count
 minus two. Episodes are written one `.npz` file each (format in `env/dataset.py`); rerunning the same
 command resumes an interrupted run.
+
+## Fast physics (cache)
+
+Without physical parking, a wipe's physics depends on the depth only: every wipe starts from the same
+reset arm state and follows the same path, the stain is a grid that only records force and contact
+time under the pad, and `tau` enters only the removal sigmoid after the wipe. `env/physics_cache.py`
+therefore runs MuJoCo once per depth on a 0.1 mm grid (301 wipes, a few minutes on all cores, about
+110 MB under `cache/`) and stores each cell's force-time and contact time, the 0.5 s peak force and the
+other-contact count. A cached wipe interpolates between the two neighbouring depths and then applies
+the same removal rule and rendering; it takes about a millisecond instead of several seconds. Depths
+on the planners' 0.05 cm grid are grid nodes, where the cache is bit-identical to MuJoCo.
+
+```bash
+uv run python scripts/check_physics_cache.py                 # builds the cache, then compares with MuJoCo
+uv run python scripts/evaluate.py --physics cached ...       # also generate_dataset.py, collect_on_policy.py
+```
+
+The cache directory is named by a hash of the compiled model, the wipe configuration, the stain grid,
+the MuJoCo version and the source of the physics modules, so any change to the physics triggers a
+rebuild. Physical parking (`WipeConfig(physical_park=True)`) and the videos of `scripts/watch_episode.py`
+always simulate. Results reported before the cache existed were produced with `--physics mujoco`.
 
 ## Main design choices
 

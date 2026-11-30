@@ -29,10 +29,10 @@ from env.task import F_MAX, LAMBDA_FORCE, N_STAINS, oracle_depth  # noqa: E402
 _ENV = None  # one environment per worker process
 
 
-def _init_worker() -> None:
+def _init_worker(physics: str = "mujoco") -> None:
     global _ENV
-    from env.wipe_env import WipeEnv
-    _ENV = WipeEnv()
+    from env.physics_cache import make_env
+    _ENV = make_env(physics)
 
 
 def generate_one(index: int, base_seed: int, out_dir: str) -> tuple[int, float]:
@@ -102,6 +102,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", default="data/v0")
     parser.add_argument("--summary-only", action="store_true")
+    parser.add_argument("--physics", choices=["mujoco", "cached"], default="mujoco",
+                        help="mujoco: simulate every wipe; cached: precomputed physics (env/physics_cache.py)")
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -112,7 +114,11 @@ def main() -> None:
               f"with {args.workers} workers into {out}")
         t0 = time.perf_counter()
         done = 0
-        with ProcessPoolExecutor(max_workers=args.workers, initializer=_init_worker) as pool:
+        if args.physics == "cached":  # build once here, not in every worker
+            from env.physics_cache import ensure_physics_cache
+            print(f"Physics: cached ({ensure_physics_cache(workers=args.workers)})")
+        with ProcessPoolExecutor(max_workers=args.workers, initializer=_init_worker,
+                                 initargs=(args.physics,)) as pool:
             futures = [pool.submit(generate_one, i, args.seed, str(out)) for i in todo]
             for fut in as_completed(futures):
                 fut.result()

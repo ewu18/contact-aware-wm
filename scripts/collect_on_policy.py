@@ -56,9 +56,9 @@ class NoisyView:
 def _init_worker(args: dict) -> None:
     import torch
     torch.set_num_threads(1)
-    from env.wipe_env import WipeEnv
+    from env.physics_cache import make_env
     from learning.deciders import WorldModelDecider
-    _W["env"] = WipeEnv()
+    _W["env"] = make_env(args["physics"])
     _W["D"] = WorldModelDecider(args["wm"], args["encoder"])
     _W["args"] = args
 
@@ -103,6 +103,8 @@ def main() -> None:
     ap.add_argument("--explore-std", type=float, default=0.003, help="m (0.3 cm)")
     ap.add_argument("--seed", type=int, default=31)
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    ap.add_argument("--physics", choices=["mujoco", "cached"], default="mujoco",
+                    help="mujoco: simulate every wipe; cached: precomputed physics (env/physics_cache.py)")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -110,6 +112,9 @@ def main() -> None:
     print(f"Collecting {len(todo)} of {args.episodes} episodes with {args.wm} (explore p={args.explore_prob}, "
           f"std {100 * args.explore_std:.1f} cm) on {args.workers} workers into {out}")
     t0, done = time.perf_counter(), 0
+    if args.physics == "cached":  # build once here, not in every worker
+        from env.physics_cache import ensure_physics_cache
+        print(f"Physics: cached ({ensure_physics_cache(workers=args.workers)})")
     with ProcessPoolExecutor(max_workers=args.workers, initializer=_init_worker,
                              initargs=({**vars(args), "out": str(out)},)) as pool:
         for fut in as_completed([pool.submit(collect_one, i) for i in todo]):

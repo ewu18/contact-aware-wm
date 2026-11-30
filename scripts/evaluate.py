@@ -59,8 +59,8 @@ _W = {}                       # per-worker state
 def _init(args_dict):
     import torch
     torch.set_num_threads(1)
-    from env.wipe_env import WipeEnv
-    _W["env"] = WipeEnv()
+    from env.physics_cache import make_env
+    _W["env"] = make_env(args_dict["physics"])
     _W["args"] = args_dict
     _W["deciders"] = {}
 
@@ -214,10 +214,13 @@ def main() -> None:
     ap.add_argument("--only-ke1", action="store_true", help="run key experiment 1 only")
     ap.add_argument("--f-max", type=float, default=None, help="test-time safety limit (N); default 22")
     ap.add_argument("--lambda-force", type=float, default=None, help="test-time force price (per N); default 0.05")
+    ap.add_argument("--physics", choices=["mujoco", "cached"], default="mujoco",
+                    help="mujoco: simulate every wipe; cached: precomputed physics (env/physics_cache.py)")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "objective.json").write_text(json.dumps({"f_max": F_MAX, "lambda_force": LAMBDA_FORCE}))
+    (out / "objective.json").write_text(json.dumps({"f_max": F_MAX, "lambda_force": LAMBDA_FORCE,
+                                                          "physics": args.physics}))
     print(f"Objective: F_max = {F_MAX:g} N, lambda = {LAMBDA_FORCE:g} per N")
 
     rng = np.random.default_rng(TEST_SEED)
@@ -229,9 +232,13 @@ def main() -> None:
           f"experiment 1 with {args.ke1_repeats} stain(s) per tau_B) on {args.workers} workers")
     t0 = time.perf_counter()
     results = []
+    if args.physics == "cached":  # build once here, not in every worker
+        from env.physics_cache import ensure_physics_cache
+        print(f"Physics: cached ({ensure_physics_cache(workers=args.workers)})")
     with ProcessPoolExecutor(max_workers=args.workers, initializer=_init,
                              initargs=({"wm_dir": args.wm_dir, "encoder": args.encoder,
-                                        "camera_noise": not args.no_camera_noise},)) as pool:
+                                        "camera_noise": not args.no_camera_noise,
+                                        "physics": args.physics},)) as pool:
         futures = [pool.submit(run_job, j) for j in jobs]
         for k, f in enumerate(as_completed(futures), 1):
             results.append(f.result())

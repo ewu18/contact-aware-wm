@@ -21,3 +21,6 @@ data/
 
 # Training runs
 runs/
+
+# Precomputed wipe physics (env/physics_cache.py)
+cache/

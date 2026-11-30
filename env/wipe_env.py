@@ -115,8 +115,40 @@ class WipeEnv:
 
     def step(self, depth: float) -> tuple[np.ndarray, dict]:
         """One zig-zag wipe at commanded depth (m below the table). Returns the new image and info."""
-        c, z_table = self.cfg, self.scene.table_height
         amount_before = self.field.amount.copy()
+        phys = self._simulate(depth)  # fills the stain field's force and contact-time accumulators
+
+        f_bar = self.field.pass_average_force()
+        contact_time = self.field.contact_time.copy()
+        stained = amount_before > 0.01
+        coverage = float(np.mean(contact_time[stained] > 0)) if stained.any() else 1.0
+        stats = self.field.apply_removal(tau=self.tau)
+        before_total = amount_before.sum()
+        info = {
+            "depth": float(depth),
+            "tau": self.tau,
+            "removed_fraction": stats["removed_fraction"],      # of the stain present before this action
+            "remaining_stain": float(self.field.amount.sum() / before_total) if before_total > 0 else 0.0,
+            "stain_coverage": coverage,                          # fraction of stained cells the pad touched
+            "mean_force": float(np.nanmean(f_bar[stained])) if stained.any() else 0.0,  # pass-averaged, on the stain
+            "max_avg_force": phys["max_avg_force"],              # max 0.5 s moving average (safety)
+            "other_contacts": phys["other_contacts"],
+            "sim_time": phys["sim_time"],
+            "contact_time": contact_time,                        # s per cell, for coverage plots
+            "pass_force": f_bar,                                 # N per cell (NaN = not touched); tau-independent
+            "amount_before": amount_before,
+            "amount_after": self.field.amount.copy(),
+        }
+        return self.render(), info
+
+    def _simulate(self, depth: float) -> dict:
+        """The physical part of a wipe: run MuJoCo, accumulate force * dt and dt in the stain field.
+
+        Without physical parking, everything this produces depends on the depth only (the arm starts
+        from the same reset state and follows the same path; the stain and tau never enter the
+        physics), which is what env/physics_cache.py relies on.
+        """
+        c, z_table = self.cfg, self.scene.table_height
         if c.physical_park:
             self._swing(self.q_park, self.q_home, c.park_time)  # park -> home in joint space
         else:
@@ -135,31 +167,11 @@ class WipeEnv:
         forces, other = self._run(segments)
         if c.physical_park:
             self._swing(self.ctrl.arm_q(self.data), self.q_park, c.park_time)  # home -> park
-
-        f_bar = self.field.pass_average_force()
-        contact_time = self.field.contact_time.copy()
-        stained = amount_before > 0.01
-        coverage = float(np.mean(contact_time[stained] > 0)) if stained.any() else 1.0
-        stats = self.field.apply_removal(tau=self.tau)
-        before_total = amount_before.sum()
         win = int(c.force_window / self.dt)
         f_avg = np.convolve(forces, np.ones(win) / win, mode="valid")
-        info = {
-            "depth": float(depth),
-            "tau": self.tau,
-            "removed_fraction": stats["removed_fraction"],      # of the stain present before this action
-            "remaining_stain": float(self.field.amount.sum() / before_total) if before_total > 0 else 0.0,
-            "stain_coverage": coverage,                          # fraction of stained cells the pad touched
-            "mean_force": float(np.nanmean(f_bar[stained])) if stained.any() else 0.0,  # pass-averaged, on the stain
-            "max_avg_force": float(f_avg.max()) if len(f_avg) else 0.0,  # max 0.5 s moving average (safety)
-            "other_contacts": int(other),
-            "sim_time": float(len(forces) * self.dt),
-            "contact_time": contact_time,                        # s per cell, for coverage plots
-            "pass_force": f_bar,                                 # N per cell (NaN = not touched); tau-independent
-            "amount_before": amount_before,
-            "amount_after": self.field.amount.copy(),
-        }
-        return self.render(), info
+        return {"max_avg_force": float(f_avg.max()) if len(f_avg) else 0.0,
+                "other_contacts": int(other),
+                "sim_time": float(len(forces) * self.dt)}
 
     def render(self) -> np.ndarray:
         """Overhead RGB image (H, W, 3) uint8 of the table with the current stain; robot out of view."""
