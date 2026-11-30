@@ -106,14 +106,32 @@ class PolicyDecider(WorldModelDecider):
         return float(np.clip(d, self.d_min, self.d_max))
 
 
+def max_safe_depth() -> float:
+    """Deepest planner-grid depth that is not predicted unsafe under the current F_MAX."""
+    return float(DEPTH_GRID[~predicted_unsafe(DEPTH_GRID)].max())
+
+
 class OracleDecider:
-    """E: knows tau (privileged). Uses the measured single-wipe 95 % depth."""
+    """E: knows tau (privileged). Uses the measured single-wipe 95 % depth (the demonstrator whose depths
+    label the policies), clipped to the safety limit."""
 
     def __init__(self, tau: float):
         self.tau = tau
 
     def __call__(self, ctx: dict) -> float:
-        return oracle_depth(self.tau)
+        return min(oracle_depth(self.tau), max_safe_depth())
+
+
+class GreedyOracleDecider:
+    """F: knows tau (privileged) and the measured response curve, and maximizes the same per-wipe J as the
+    planners, under the current LAMBDA_FORCE and F_MAX: a planner with a perfect model and no uncertainty.
+    Under the default objective it is within a grid step of E; under a changed objective it adapts."""
+
+    def __init__(self, tau: float):
+        self.depth = _best_depth(removal_fraction(nominal_force(DEPTH_GRID), tau, WIDTH))
+
+    def __call__(self, ctx: dict) -> float:
+        return self.depth
 
 
 class BayesDecider:
@@ -144,11 +162,11 @@ class ProbeDeepenDecider:
             return 0.010
         last = ctx["history"][-1]
         step = 0.0 if last["removed_fraction"] > 0.9 else 0.005
-        return float(np.clip(last["depth"] + step, *DEPTH_RANGE))
+        return float(np.clip(last["depth"] + step, DEPTH_RANGE[0], max_safe_depth()))
 
 
 class FixedDeepDecider:
     """H: always the deepest depth that is not predicted unsafe."""
 
     def __call__(self, ctx: dict) -> float:
-        return float(DEPTH_GRID[~predicted_unsafe(DEPTH_GRID)].max())
+        return max_safe_depth()

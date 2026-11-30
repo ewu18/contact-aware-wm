@@ -21,13 +21,21 @@ CLEAN_THRESHOLD  shared stopping rule: once less than this fraction of the initi
             in the image), every setting stops wiping. Without it, J (which counts the fraction of the
             *current* stain removed) would keep rewarding full-force wipes of an almost clean table.
 
+Test-time objective changes: F_MAX and LAMBDA_FORCE can be overridden with the environment variables
+CAW_F_MAX and CAW_LAMBDA_FORCE, read once at import (scripts/evaluate.py sets them from --f-max and
+--lambda-force before importing anything else, so every module and worker process sees the same values).
+Models are never retrained for such a change: the world-model planners and the Bayes / oracle references
+use the new values, the policies stay as trained (their depths are clipped to the new safety limit).
+
 The oracle (which knows tau) uses the single-wipe 95 % depth d95(tau) measured by scripts/check_env.py
 (d95 = 0.96, 1.23, 1.49, 1.77, 2.07, 2.35, 2.63 cm for tau = 4, 6, ..., 16 N). It is linear in tau:
 d95 = ORACLE_SLOPE * tau + ORACLE_INTERCEPT, with residuals below 0.02 cm.
 """
+import os
+
 TAU_RANGE = (4.0, 16.0)
-F_MAX = 22.0
-LAMBDA_FORCE = 0.05
+F_MAX = float(os.environ.get("CAW_F_MAX", 22.0))
+LAMBDA_FORCE = float(os.environ.get("CAW_LAMBDA_FORCE", 0.05))
 DEPTH_RANGE = (0.0, 0.03)
 CLEAN_THRESHOLD = 0.10
 N_STAINS = 3

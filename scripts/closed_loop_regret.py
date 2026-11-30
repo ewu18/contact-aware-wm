@@ -24,13 +24,17 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _objective  # noqa: E402
+
+_objective.from_results()     # same objective as the evaluation, before env.task is imported
 from check_calibration import COST, best, bayes_curve  # noqa: E402
 from env.stain import StainConfig, removal_fraction  # noqa: E402
 from env.task import CLEAN_THRESHOLD, nominal_force  # noqa: E402
 from learning.world_model import DEPTH_GRID  # noqa: E402
 
 GROUPS = ("no history", "after failure", "new stain, failures seen", "new stain, only successes")
-NAMES = {"A": "A DP", "B": "B DP+h", "Amean": "A mean16", "Bmean": "B mean16", "C": "C WM", "D": "D WM+h", "Ddec": "D decode", "E": "E oracle", "G": "G probe", "H": "H deep",
+NAMES = {"A": "A DP", "B": "B DP+h", "Amean": "A mean16", "Bmean": "B mean16", "C": "C WM", "D": "D WM+h",
+         "Ddec": "D decode", "E": "E oracle", "F": "F oracle-J", "G": "G probe", "H": "H deep",
          "I": "I Bayes"}
 
 

@@ -13,15 +13,22 @@ Settings (see learning/deciders.py):
   Ddec   D with the old planner that reads r from the decoded predicted latent
   A, B   Diffusion Policy without / with history, one sample per decision (runs/policy_A, runs/policy_B)
   Amean, Bmean   the same policies, mean of 16 samples per decision
-  E      oracle (knows tau)          G  probe-and-deepen rule
-  H      fixed deep wipe             I  Bayes-optimal (true response model, posterior over tau)
+  E      oracle demonstrator (knows tau; 95 % depth, the policies' label), clipped to the safety limit
+  F      greedy oracle (knows tau; maximizes J under the current objective)
+  G      probe-and-deepen rule       H  deepest safe wipe
+  I      Bayes-greedy (true response model, posterior over tau, maximizes expected J)
 The shared stopping rule (stain below 10 %) is applied by the environment for every setting.
 Images are observed through the camera noise model (env/camera_noise.py) unless --no-camera-noise; the
 noise of each job is seeded from its table, so a rerun gives the same numbers.
 
+Test-time objective change (no retraining): --f-max N sets the safety limit, --lambda-force L the force
+price, for the planners, the references, the safety clipping and the score; saved to objective.json
+next to the results so that the analysis scripts use the same values.
+
 Usage:
     python scripts/evaluate.py --tables 100                     # all settings, workers = CPU count - 2
     python scripts/evaluate.py --tables 20 --settings C D E I   # quicker
+    python scripts/evaluate.py --f-max 16 --settings A B Bmean C D Ddec E F I --out runs/eval_fmax16
 """
 import argparse
 import json
@@ -35,6 +42,10 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _objective  # noqa: E402
+
+_objective.from_argv()        # before env.task is imported anywhere
 from env.camera_noise import NoisyCameraEnv  # noqa: E402
 from env.task import F_MAX, LAMBDA_FORCE, TAU_RANGE, episode_score  # noqa: E402
 
@@ -69,6 +80,8 @@ def _decider(setting: str, tau: float):
         return _W["deciders"][setting]
     if setting == "E":
         return D.OracleDecider(tau)
+    if setting == "F":
+        return D.GreedyOracleDecider(tau)
     if setting == "G":
         return D.ProbeDeepenDecider()
     if setting == "H":
@@ -111,7 +124,7 @@ def summarize(results, settings, out: Path) -> None:
           f"score = stains cleaned - {LAMBDA_FORCE} * total force (max 3)")
     print(f"{'setting':<8} {'score':>7} {'+-':>5} {'cleaned/stain':>14} {'wipes':>6} {'total force':>12} {'unsafe':>7}")
     names = {"A": "A DP", "B": "B DP+h", "Amean": "A mean16", "Bmean": "B mean16", "C": "C WM", "D": "D WM+h",
-             "Ddec": "D decode", "E": "E oracle", "G": "G probe", "H": "H deep",
+             "Ddec": "D decode", "E": "E oracle", "F": "F oracle-J", "G": "G probe", "H": "H deep",
              "I": "I Bayes"}
     for s in settings:
         sub = [r for r in eps if r["setting"] == s]
@@ -196,9 +209,13 @@ def main() -> None:
     ap.add_argument("--no-camera-noise", action="store_true", help="noise-free images (as in the first evaluation)")
     ap.add_argument("--ke1-repeats", type=int, default=1, help="stains per tau_B in key experiment 1")
     ap.add_argument("--only-ke1", action="store_true", help="run key experiment 1 only")
+    ap.add_argument("--f-max", type=float, default=None, help="test-time safety limit (N); default 22")
+    ap.add_argument("--lambda-force", type=float, default=None, help="test-time force price (per N); default 0.05")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    (out / "objective.json").write_text(json.dumps({"f_max": F_MAX, "lambda_force": LAMBDA_FORCE}))
+    print(f"Objective: F_max = {F_MAX:g} N, lambda = {LAMBDA_FORCE:g} per N")
 
     rng = np.random.default_rng(TEST_SEED)
     tables = [(float(rng.uniform(*TAU_RANGE)), [int(x) for x in rng.integers(0, 2**31 - 1, 3)]) for _ in range(args.tables)]

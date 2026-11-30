@@ -251,6 +251,19 @@ H deep -0.13, I Bayes 0.37 (0.06), E oracle 0.88; no unsafe wipe in any setting.
   the oracle where the first wipe removed something and levels off like Bayes where it did not.
   A world model's distinct advantage is that the objective can change at test time without retraining;
   that is the next experiment.
+- **Test-time objective change (implemented 2026-11-29).** `evaluate.py --f-max` / `--lambda-force`
+  change the safety limit / force price for the planners, the references, the safety clipping and the
+  score, without retraining (env/task.py reads CAW_F_MAX / CAW_LAMBDA_FORCE at import; objective.json
+  next to the results lets the analysis scripts use the same values). New reference F: knows tau and
+  maximizes J under the current objective (a planner with a perfect model); E stays the fixed 95 %
+  demonstrator that labels the policies, clipped to the limit. A quick analytic preview with the
+  measured response curve (2000 tables; E / F / Bayes-greedy): F_max 22 N +0.91 / +0.91 / +0.38;
+  20 N unchanged; 18 N +0.66 / +0.76 / +0.31; 16 N +0.04 / +0.63 / +0.29; 14 N -0.74 / +0.46 / +0.22.
+  Under a lower limit the hardest tables can no longer be cleaned within it, and the right choice is to
+  leave them (a near-zero wipe) instead of wiping at the limit again and again, which only a planner
+  that knows the new limit does. A higher force price (lambda 0.08) is not a clean test yet: there the
+  myopic per-wipe J puts the optimum (91 % removal) right at the 10 % stopping threshold, and
+  Bayes-greedy (-0.36) falls below the fixed demonstrator (-0.28; F -0.04). Main test: F_max = 16 N.
 - **Planning objective (noted, not changed).** The per-wipe `J` ignores the 10 % stopping rule: 88 %
   removal scores almost like 95 % but costs another wipe. In a quick analytic simulation, Bayes scores
   0.38 with greedy `J` and 0.46 with a penalty of 0.5 x the force of a retry times P(not finished);
