@@ -70,6 +70,17 @@ uv run python scripts/evaluate_patch.py --f-max 14 --out runs/patch_eval_fmax14
 Datasets, trained models, evaluation outputs and the physics caches (`data/`, `runs/`, `cache/`) are
 not in the repository.
 
+A video of one closed-loop episode (one test table, three spills) with a trained model, rendered from
+the MuJoCo simulation with the arm moving continuously between strokes:
+
+```
+uv run --with imageio-ffmpeg python scripts/render_demo.py                 # world model D, table picked automatically
+uv run --with imageio-ffmpeg python scripts/render_demo.py --setting B --table 12 --f-max 14
+```
+
+It writes `runs/demo/demo_<setting>_table<K>.mp4`; `--with imageio-ffmpeg` supplies ffmpeg for this
+run only (not needed if ffmpeg is on the PATH).
+
 ## Setup
 
 The environment is managed with [uv](https://docs.astral.sh/uv/) and locked in `uv.lock`: Python 3.12,
@@ -139,6 +150,7 @@ print(info["removed_fraction"], info["mean_force"], info["n_strokes"])
 | `scripts/train_patch_world_model.py` | Spatial task: trains world models C (no history) and D (spatial memory); offline checks of next-frame prediction and of the planner against the oracle |
 | `learning/patch_policy.py`, `scripts/train_patch_policy.py` | Spatial task: Diffusion Policies A (no history) and B (spatial memory) over the 18 depths, imitating the oracle; offline check of their actions against the oracle |
 | `learning/patch_deciders.py`, `scripts/evaluate_patch.py` | Spatial task: world-model decider (images and own past actions only) and closed-loop evaluation on the test tables, with the references alongside |
+| `scripts/render_demo.py` | Spatial task: video of one closed-loop episode of a trained model (or the oracle) from the MuJoCo simulation: side view, overhead camera, chosen depths, hidden tau map |
 | `scripts/train_encoder.py` | Trains the encoder + mask decoder and checks that the latent reads the action outcome |
 | `learning/policy.py` | Diffusion Policy (DDPM over the depth) with the same encoder and history features as world model D |
 | `learning/world_model.py` | History encoder, latent world model with an outcome head, and the depth planner |
