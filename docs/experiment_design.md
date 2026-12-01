@@ -527,7 +527,64 @@ So the gap is not an artefact of the schedules: the models recognize training ta
 and recall their tau. With history the gap is small for D (0.028 vs. 0.018-0.023). Whether this
 costs closed-loop score on new tables is not known; more training tables would test it.
 
-Planned next: pixel-space world model against the latent one; more training tables.
+### Pixel-space dynamics comparison (2026-12-01)
+
+The narrow question is whether predicting the next state in a compact spatial latent map helps
+contact adaptation relative to predicting the next RGB image. This compares D against P on the
+same spatial wiping task. D predicts a 16 x 32 x 32 latent map; P predicts a 3 x 128 x 128 RGB
+frame. P is a residual convolutional model with 1.685 million parameters; D has 1.733 million.
+Both have the same spatial action-outcome memory architecture. P's history still passes through
+the frozen encoder, so the experiment isolates the *dynamics prediction space* rather than
+testing a fully pixel-only system.
+
+Both models use the same 4000 generated episodes, episode-level train/validation split (3600/400
+tables), 24656 training wipes after excluding `near_oracle`, two matched camera-noise draws per
+frame, batch size 64, 20 epochs, seed 0, frozen stain-mask reader, action grid, and per-patch
+planner. D minimizes mask BCE plus 0.1 times normalized-latent MSE; P minimizes mask BCE plus
+RGB MSE. The auxiliary reconstruction losses therefore measure different output spaces. Offline
+error is the absolute error in predicted stain left, summed over patches and divided by stain
+before the wipe. Closed-loop scores are paired by test table, with camera noise enabled.
+
+Freshly regenerated weights and data on an RTX A6000:
+
+| Validation next-frame error, unseen tables, training schedules | D: latent | P: RGB |
+|---|---:|---:|
+| First wipe of the table, no action-outcome history (350 wipes) | 0.180 | 0.175 |
+| Later wipes on the first spill (627 wipes) | 0.028 | 0.026 |
+| Wipes on spills 2-3 (1802 wipes) | 0.028 | 0.025 |
+| All 2779 wipes | 0.047 | 0.045 |
+
+Closed loop on the **same 200 unseen test tables** at each force limit. Models were trained once at
+22 N and were not retrained when the test-time limit changed:
+
+| Episode score (max 3) | 22 N | 16 N | 14 N |
+|---|---:|---:|---:|
+| D, fresh latent rerun | +2.020 | +1.881 | +1.579 |
+| P, RGB dynamics | +2.025 | +1.904 | +1.589 |
+| Paired P - D, mean +- standard error | +0.005 +- 0.004 | +0.022 +- 0.003 | +0.010 +- 0.002 |
+| Approximate 95% interval for paired difference | [-0.002, +0.012] | [+0.016, +0.029] | [+0.006, +0.014] |
+
+At 22 N the score difference is indistinguishable from zero across these test tables. At 16 and
+14 N P has a small positive paired difference. P uses fewer wipes per spill (1.11 / 1.25 / 1.29
+against D's 1.26 / 2.00 / 1.70 at 22 / 16 / 14 N); D and P have similar force and cleaned share.
+Training 20 epochs took 6.8 minutes for D and 14.9 minutes for P on this machine. In the 22 N
+closed-loop evaluation, 200 episodes took about 0.5 minutes for D and 1.3 minutes for P. These
+timings include the surrounding data and simulator work, not only network inference.
+
+Conclusion for the professor's question: this experiment does **not** justify choosing latent
+dynamics on the ground of higher wiping score. RGB prediction was competitive and slightly better
+under the tighter test-time limits. A narrower justification for the latent choice is lower compute
+and a smaller predicted state, while preserving essentially the same closed-loop result in this
+setting. The 95% intervals quantify variation across test tables for one training seed; they do
+not measure variation across training runs. The two auxiliary reconstruction losses also differ,
+and both models still use a latent history encoder and a frozen latent-based stain reader. These
+limits preclude a general claim that one representation is universally better.
+
+Reproduction: `scripts/train_patch_encoder.py`, `scripts/train_patch_world_model.py --models D`,
+`scripts/train_patch_pixel_world_model.py`, then `scripts/evaluate_patch.py` with settings D and P
+on 200 tables and limits 22, 16 and 14 N. Raw checkpoints and per-table
+results are in `runs/patch_wm_D/`, `runs/patch_pixel_wm_P/`, and
+`runs/patch_eval_pixel_latent*/` (ignored by Git).
 
 Earlier plan: the same 2 x 2 (policy / world model, without / with history) with image-in,
 image-out models; an added ablation where the history carries only the scalar removed fraction

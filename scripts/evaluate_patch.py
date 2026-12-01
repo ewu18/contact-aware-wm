@@ -36,15 +36,16 @@ from env.patch_cache import CachedPatchWipeEnv, ensure_patch_cache  # noqa: E402
 from env.physics_cache import DEPTH_STEP  # noqa: E402
 from env.task import F_MAX, LAMBDA_FORCE, N_STAINS  # noqa: E402
 
-WORLD_MODELS = ["C", "D", "Ds"]
+WORLD_MODELS = ["C", "D", "Ds", "P"]
 POLICIES = {"A": ("A", "sample"), "B": ("B", "sample"), "Amed": ("A", "median"), "Bmed": ("B", "median")}
 LEARNED = ["A", "B", "Amed", "Bmed"] + WORLD_MODELS
 REFERENCES = ["oracle_J", "oracle_d95", "probe_memory", "probe", "stained_deep", "blind_deep"]
 NAMES = {"A": "A  DP", "B": "B  DP + memory", "Amed": "A  DP, median of 8", "Bmed": "B  DP + mem., median",
-         "C": "C  WM", "D": "D  WM + memory", "Ds": "Ds WM + scalar mem.", "oracle_J": "oracle (max J)", "oracle_d95": "oracle (95 %)",
+         "C": "C  WM", "D": "D  WM + memory", "Ds": "Ds WM + scalar mem.", "P": "P  pixel WM + memory", "oracle_J": "oracle (max J)", "oracle_d95": "oracle (95 %)",
          "probe_memory": "probe + memory", "probe": "probe and deepen", "stained_deep": "deep, stained only",
          "blind_deep": "deep, everywhere"}
 PAIRS = [("B", "A", "memory, with a direct policy"), ("D", "C", "memory, with a world model"),
+         ("P", "D", "pixel vs. latent dynamics, both with spatial memory"),
          ("D", "B", "world model vs. direct policy, both with memory"),
          ("D", "Bmed", "world model vs. direct policy (median of 8), both with memory"),
          ("C", "A", "world model vs. direct policy, both without memory"),
@@ -79,6 +80,8 @@ def main() -> None:
     def model_file(setting: str) -> Path:
         if setting in POLICIES:
             return Path(args.wm_dir) / f"patch_policy_{POLICIES[setting][0]}" / "policy.pt"
+        if setting == "P":
+            return Path(args.wm_dir) / "patch_pixel_wm_P" / "wm.pt"
         return Path(args.wm_dir) / f"patch_wm_{setting}" / "wm.pt"
 
     if args.settings is None:
@@ -100,6 +103,9 @@ def main() -> None:
         if setting in POLICIES:
             from learning.patch_deciders import PatchPolicyDecider
             learned = PatchPolicyDecider(str(model_file(setting)), args.encoder, mode=POLICIES[setting][1], device=device)
+        elif setting == "P":
+            from learning.patch_deciders import PatchPixelWorldModelDecider
+            learned = PatchPixelWorldModelDecider(str(model_file(setting)), args.encoder, device)
         elif setting in WORLD_MODELS:
             from learning.patch_deciders import PatchWorldModelDecider
             learned = PatchWorldModelDecider(str(model_file(setting)), args.encoder, device)

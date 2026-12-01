@@ -56,13 +56,14 @@ from env.render import StainPainter  # noqa: E402
 from env.scene import ROBOT_GROUP  # noqa: E402
 from env.task import DEPTH_RANGE, F_MAX, LAMBDA_FORCE, N_STAINS  # noqa: E402
 
-WORLD_MODELS = ["C", "D", "Ds"]
+WORLD_MODELS = ["C", "D", "Ds", "P"]
 POLICIES = {"A": ("A", "sample"), "B": ("B", "sample"), "Amed": ("A", "median"), "Bmed": ("B", "median")}
 SETTINGS = list(POLICIES) + WORLD_MODELS + ["oracle"]
 NAMES = {"A": "Diffusion Policy (A)", "B": "Diffusion Policy + memory (B)",
          "Amed": "Diffusion Policy, median of 8 (A)", "Bmed": "Diffusion Policy + memory, median of 8 (B)",
          "C": "World model, no memory (C)", "D": "World model + spatial memory (D)",
-         "Ds": "World model + scalar memory (Ds)", "oracle": "Oracle (knows the hidden map)"}
+         "Ds": "World model + scalar memory (Ds)", "P": "Pixel world model + spatial memory (P)",
+         "oracle": "Oracle (knows the hidden map)"}
 
 # Frame layout (pixels).
 SIDE_W, SIDE_H = 880, 720
@@ -331,6 +332,9 @@ def make_decider(setting: str, args, device):
         from learning.patch_deciders import PatchPolicyDecider
         path = Path(args.wm_dir) / f"patch_policy_{POLICIES[setting][0]}" / "policy.pt"
         return PatchPolicyDecider(str(path), args.encoder, mode=POLICIES[setting][1], device=device)
+    if setting == "P":
+        from learning.patch_deciders import PatchPixelWorldModelDecider
+        return PatchPixelWorldModelDecider(str(Path(args.wm_dir) / "patch_pixel_wm_P" / "wm.pt"), args.encoder, device)
     if setting in WORLD_MODELS:
         from learning.patch_deciders import PatchWorldModelDecider
         return PatchWorldModelDecider(str(Path(args.wm_dir) / f"patch_wm_{setting}" / "wm.pt"), args.encoder, device)
