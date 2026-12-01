@@ -3,13 +3,72 @@
 CS 2883R final project (Fall 2026) — Yanchuan Tang, Mingjun Wu.
 
 A Franka Panda wipes stains off a table under Cartesian impedance control. The commanded depth `d` of
-the tool target below the table sets the contact force. Each table has a hidden cleaning threshold
-`tau` (the force needed to remove the stain) that cannot be seen in the image: it only shows up in
-the outcome of a wipe. The research question is whether action-outcome history lets the robot pick
-the right depth, and whether a world model with planning beats a direct policy given the same history.
+the tool target below the table sets the contact force. The force needed to remove the stain, the
+cleaning threshold `tau`, cannot be seen in the image: it only shows up in the outcome of a wipe. The
+research question is whether action-outcome history lets the robot pick the right depth, and whether
+a world model with planning beats a direct policy given the same history.
 
-This repository currently contains the simulation environment (MuJoCo). Models and experiments come
-next.
+The repository contains the MuJoCo environment, two versions of the task, the models of a 2 x 2
+comparison (Diffusion Policy / world model + planner, each without / with history) and their
+closed-loop evaluation:
+
+- **One-dimensional task** (pilot): one hidden `tau` per table, one depth per wipe. Exact references
+  (oracle, Bayes), but the image enters the decision only as one number, the fraction removed.
+- **Spatial task** (main): `tau` varies over the table (2-3 hidden regions) and an action is 18 depths,
+  one per patch of a fixed 6 x 3 grid (0 = skip). Where the stain is, where it resisted and what the
+  next frame will look like all matter for the decision.
+
+Design decisions, every evaluation round and the analysis are recorded in
+[`docs/experiment_design.md`](docs/experiment_design.md).
+
+## Results
+
+Episode score = stain removed over three spills - 0.05 x total force (max 3). Spatial task, 200 unseen
+test tables, noisy camera; the safety limit is lowered at test time without retraining.
+
+| setting | F_max 22 N | 16 N | 14 N |
+|---|---|---|---|
+| A  Diffusion Policy | +1.79 | +1.67 | +1.25 |
+| B  Diffusion Policy + spatial memory | +2.00 | +1.86 | +1.38 |
+| C  world model + planner | +1.92 | +1.80 | +1.40 |
+| D  world model + spatial memory + planner | +2.02 | +1.90 | +1.59 |
+| Ds world model + scalar memory (ablation) | +1.91 | +1.81 | +1.49 |
+| oracle (knows the tau map) | +2.11 | +1.96 | +1.63 |
+| deepest safe depth on the stained patches (no inference) | +1.40 | +1.44 | +0.76 |
+| deepest safe depth on every patch (no vision) | -0.17 | -0.30 | -1.76 |
+
+1. Memory helps both families (B - A +0.21, D - C +0.11 at 22 N), from the second spill on.
+2. The memory has to be spatial: with only one removed fraction per past wipe (Ds) the score is that
+   of no memory (Ds - C -0.006 +- 0.007); the image memory adds +0.11.
+3. Under the training objective the policy with memory matches the world model (D - B +0.018); when
+   the objective changes at test time the world model pulls ahead (+0.037 at 16 N, +0.207 at 14 N),
+   because the planner stops wiping regions it can no longer clean and the imitation policy does not.
+4. Open issue: the world models recognize training tables from the stain (next-frame error on the
+   first wipe 0.08 on training tables, 0.18 on new ones).
+
+One-dimensional task (100 test tables, 22 N): A -0.51, B +0.44, C -0.56, D +0.27 (+0.43 with the
+decoded prediction), oracle +0.88; memory is worth +0.83 to +0.95 there, where the current image
+carries no information about `tau`. With the limit lowered to 16 N / 14 N the world model's lead over
+the policy goes from -0.05 to +0.22 / +0.76.
+
+## Reproducing the spatial task
+
+After the setup below (about 1.5 h on a 16-core laptop with an RTX 5060; the scripts print their checks):
+
+```bash
+uv run python scripts/check_patch_env.py              # builds the physics cache (4 min), checks it against MuJoCo
+uv run python scripts/patch_references.py             # reference deciders, no learning
+uv run python scripts/generate_patch_dataset.py       # 4000 episodes into data/patch_v1 (3 min)
+uv run python scripts/train_patch_encoder.py          # shared spatial encoder (8 min)
+uv run python scripts/train_patch_world_model.py --models C D Ds     # world models (45 min)
+uv run python scripts/train_patch_policy.py           # Diffusion Policies A, B (32 min)
+uv run python scripts/evaluate_patch.py               # closed loop, F_max 22 N
+uv run python scripts/evaluate_patch.py --f-max 16 --out runs/patch_eval_fmax16
+uv run python scripts/evaluate_patch.py --f-max 14 --out runs/patch_eval_fmax14
+```
+
+Datasets, trained models, evaluation outputs and the physics caches (`data/`, `runs/`, `cache/`) are
+not in the repository.
 
 ## Setup
 
@@ -36,12 +95,21 @@ point differently, so evaluation scores agree within their standard errors, not 
 ## Quick start
 
 ```python
+import numpy as np
 from env.wipe_env import WipeEnv
+from env.patch_env import PatchWipeEnv
 
-env = WipeEnv()
+env = WipeEnv()                             # one-dimensional task
 image = env.reset(tau=10.0, stain_seed=0)   # 128 x 128 RGB overhead image of the stained table
 image, info = env.step(depth=0.015)         # one full zig-zag wipe at d = 1.5 cm
 print(info["removed_fraction"], info["mean_force"])
+
+env = PatchWipeEnv()                        # spatial task (MuJoCo; CachedPatchWipeEnv uses the cache)
+image = env.reset(tau_seed=0, stain_seed=0) # hidden tau map and a spill
+action = np.zeros((6, 3))                   # one depth per patch, 0 = skip
+action[2:4, :] = 0.015
+image, info = env.step(action)
+print(info["removed_fraction"], info["mean_force"], info["n_strokes"])
 ```
 
 ## Code layout
@@ -107,7 +175,7 @@ Each script prints its checks and saves figures under `outputs/`.
 | `scripts/patch_references.py` | Spatial task: scores of the reference deciders, and what location, outcome, memory and tau are each worth |
 | `scripts/generate_patch_dataset.py` | Spatial task: parallel, resumable dataset generation with a summary |
 
-## Generating data
+## Generating data (one-dimensional task)
 
 ```powershell
 python scripts/generate_dataset.py --episodes 2000 --out data/v1
@@ -165,12 +233,12 @@ produced with MuJoCo; rerunning the 22 N evaluation with the cache reproduced th
 
 ## Status
 
-- [x] Steps 1–8: simulation environment and acceptance checks
-- [x] Data collection schedules and parallel dataset generation
-- [x] Small dataset (200 episodes) and a toy (non-image) check of the 2 x 2 design
-- [x] Image encoder: on 2000 episodes, outcome read from the latent with error 0.009 (correlation 0.999)
-- [x] World models C and D + planner, offline (2000 episodes): outcome error with history 0.046 (D) vs.
-      0.151 (C); planned depth on a new stain correlates with tau at 0.88 (D) vs. -0.03 (C)
-- [ ] Closed-loop evaluation of C, D and the reference points (code done)
-- [ ] Diffusion Policy baselines (with and without history)
-- [ ] 2 x 2 comparison, reference baselines, key experiment (same image, different `tau`)
+- [x] Simulation environment and acceptance checks; physics caches for both tasks
+- [x] One-dimensional task: encoder, 2 x 2 (A, B, C, D), references (oracle, greedy Bayes, probing),
+      closed-loop evaluation, test-time objective change, key experiment (same image, different `tau`)
+- [x] Spatial task: environment, references, data, encoder, world models C / D / Ds, Diffusion
+      Policies A / B, closed-loop evaluation at three safety limits
+- [ ] Pixel-space world model against the latent one
+- [ ] More training tables (the world models memorize training tables)
+- [ ] A variant with visible table materials and hidden thresholds is prototyped on the branch
+      `table-materials` (not merged)
