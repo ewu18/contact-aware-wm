@@ -468,7 +468,68 @@ the memory map); the denoiser is a small transformer over the 18 patch tokens. L
 oracle_J actions; near_oracle episodes are excluded. Evaluated with one sample (A, B) and with the
 per-patch median of 8 samples (Amed, Bmed).
 
-Planned comparison: the same 2 x 2 (policy / world model, without / with history) with image-in,
+### Results of the spatial 2 x 2 (2026-11-30, 200 test tables, noisy camera, no retraining across objectives)
+
+Episode score (max 3); standard errors 0.01-0.07, paired differences below.
+
+| setting | F_max 22 N | 16 N | 14 N |
+|---|---|---|---|
+| A  Diffusion Policy | +1.792 | +1.674 | +1.247 |
+| B  Diffusion Policy + spatial memory | +2.004 | +1.860 | +1.380 |
+| C  world model | +1.915 | +1.799 | +1.398 |
+| D  world model + spatial memory | +2.022 | +1.897 | +1.587 |
+| Ds world model + scalar memory (ablation) | +1.908 | +1.810 | +1.485 |
+| Amed / Bmed (median of 8 samples) | +1.808 / +2.010 | +1.715 / +1.866 | +1.319 / +1.398 |
+| oracle (max J, knows the tau map) | +2.111 | +1.955 | +1.630 |
+| oracle (95 %) | +1.879 | +1.554 | +0.809 |
+| probe + memory | +1.489 | +1.263 | +0.671 |
+| deep on stained patches (no inference) | +1.400 | +1.437 | +0.761 |
+| deep on every patch (no vision) | -0.167 | -0.302 | -1.756 |
+
+| paired difference | 22 N | 16 N | 14 N |
+|---|---|---|---|
+| B - A (memory, direct policy) | +0.212 +- 0.016 | +0.186 +- 0.014 | +0.133 +- 0.009 |
+| D - C (memory, world model) | +0.108 +- 0.006 | +0.099 +- 0.006 | +0.189 +- 0.017 |
+| D - B (world model vs. policy, both with memory) | +0.018 +- 0.005 | +0.037 +- 0.006 | +0.207 +- 0.022 |
+| D - Bmed | +0.012 +- 0.005 | +0.031 +- 0.005 | +0.189 +- 0.022 |
+| C - A (world model vs. policy, no memory) | +0.123 +- 0.015 | +0.124 +- 0.015 | +0.151 +- 0.014 |
+| D - Ds (spatial vs. scalar memory) | +0.114 +- 0.006 | +0.087 +- 0.005 | +0.102 +- 0.007 |
+| Ds - C (scalar memory vs. none) | -0.006 +- 0.007 | +0.012 +- 0.007 | +0.087 +- 0.016 |
+| oracle - D | +0.089 +- 0.004 | +0.058 +- 0.003 | +0.043 +- 0.003 |
+
+What the numbers say:
+
+1. Memory matters for both families (B - A +0.21, D - C +0.11 at 22 N), and it acts where it should:
+   on the first spill the models with and without memory are equal, on spills 2-3 the memory models
+   need about one wipe per spill (B 1.12 / 1.03, D 1.06 / 1.02; A 1.57 / 1.58, C 1.32 / 1.24).
+2. The memory has to be spatial. With the history reduced to the depths and one removed fraction
+   per wipe (Ds), the closed-loop score is that of no memory at all (Ds - C -0.006 +- 0.007 at 22 N,
+   +0.012 +- 0.007 at 16 N); the image memory is worth +0.11 over it. Offline Ds sits in between
+   (next-frame error with history 0.066-0.084, against C 0.093-0.123 and D 0.028).
+3. Under the training objective the direct policy with memory is almost as good as the world model
+   (D - B +0.018, z 3.8). When the objective changes at test time the world model pulls ahead:
+   +0.037 at 16 N and +0.207 at 14 N (z 9.4). At 14 N the policy keeps wiping regions it can no
+   longer clean within the limit (2.24 wipes per spill, 31 % of spills use all four, 21.6 N) while
+   the planner gives up on them (1.35 wipes, 5 %, 13.1 N) and reaches 97 % of the oracle's score.
+4. Without memory the world model is better than the policy at every limit (C - A +0.12 to +0.15).
+5. D closes 87 % of the gap between no inference (+1.40) and the oracle (+2.11) at 22 N; B 85 %,
+   C 72 %, A 55 %.
+
+Offline checks (unseen tables, training schedules). Policies vs. the oracle on 600 states, mean
+absolute depth difference on shared patches: with history B 0.10 cm (one sample), 0.08-0.09 cm
+(median); A 0.31-0.42 cm; without history all about 0.40-0.49 cm. Denoising loss train / validation:
+A 0.0434 / 0.0459, B 0.0215 / 0.0236.
+
+Memorized tables (open). With the near_oracle wipes removed from the validation set, the world
+models' next-frame error on the first wipe of a table, where nothing is known about tau yet, is
+0.184 (C), 0.183 (D), 0.188 (Ds) on validation tables against 0.082, 0.079, 0.083 on training tables.
+So the gap is not an artefact of the schedules: the models recognize training tables from the stain
+and recall their tau. With history the gap is small for D (0.028 vs. 0.018-0.023). Whether this
+costs closed-loop score on new tables is not known; more training tables would test it.
+
+Planned next: pixel-space world model against the latent one; more training tables.
+
+Earlier plan: the same 2 x 2 (policy / world model, without / with history) with image-in,
 image-out models; an added ablation where the history carries only the scalar removed fraction
 (the current design) against the image history, which measures what vision contributes; the
 test-time objective change. The one-dimensional task above stays in the report as the pilot study
