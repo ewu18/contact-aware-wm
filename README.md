@@ -99,8 +99,11 @@ P predicts the next 128 x 128 RGB frame. D predicts the next 16 x 32 x 32 latent
 spatial action-outcome memory, the frozen stain-mask reader, and the same planner. The history
 encoder is latent in both, so this specifically tests the dynamics prediction space.
 
-Datasets, trained models, evaluation outputs and the physics caches (`data/`, `runs/`, `cache/`) are
-not in the repository.
+The 200 paired test-table results for the pixel comparison are committed under `results/` as
+`pixel_vs_latent_fmax22.json`, `pixel_vs_latent_fmax16.json`, and
+`pixel_vs_latent_fmax14.json`; P's validation metrics are in `pixel_offline_metrics.json`.
+Datasets, trained models, other evaluation outputs and the physics caches (`data/`, `runs/`,
+`cache/`) are not in the repository.
 
 A video of one closed-loop episode (one test table, three spills) with a trained model, rendered from
 the MuJoCo simulation with the arm moving continuously between strokes:

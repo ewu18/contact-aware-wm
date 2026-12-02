@@ -582,9 +582,10 @@ limits preclude a general claim that one representation is universally better.
 
 Reproduction: `scripts/train_patch_encoder.py`, `scripts/train_patch_world_model.py --models D`,
 `scripts/train_patch_pixel_world_model.py`, then `scripts/evaluate_patch.py` with settings D and P
-on 200 tables and limits 22, 16 and 14 N. Raw checkpoints and per-table
-results are in `runs/patch_wm_D/`, `runs/patch_pixel_wm_P/`, and
-`runs/patch_eval_pixel_latent*/` (ignored by Git).
+on 200 tables and limits 22, 16 and 14 N. The paired per-table results are committed in
+`results/pixel_vs_latent_fmax{22,16,14}.json`, and P's offline metrics in
+`results/pixel_offline_metrics.json`. Raw checkpoints remain in `runs/patch_wm_D/` and
+`runs/patch_pixel_wm_P/` (ignored by Git).
 
 Earlier plan: the same 2 x 2 (policy / world model, without / with history) with image-in,
 image-out models; an added ablation where the history carries only the scalar removed fraction
