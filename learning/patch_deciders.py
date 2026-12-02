@@ -15,6 +15,7 @@ from env.patch_task import safe_depths
 from learning.patch_models import read_mask
 from learning.patch_world_model import (HMAX, ACTION_CHANNELS, LatentMapStats, action_planes, latent_layout,
                                         load_patch_encoder, load_world_model, plan_action, read_removed_fraction)
+from learning.patch_pixel_world_model import PixelWorldModel, predicted_pixel_mask
 
 
 class _LearnedDecider:
@@ -62,6 +63,46 @@ class PatchWorldModelDecider(_LearnedDecider):
             memory = self.wm.encode_memory(self._history(ctx, z, self.geo["layout"], self.geo["onehot"].shape[0]))
         action, self.last_plan = plan_action(self.wm, self.dec, self.stats, z, memory, self.geo["layout"],
                                              self.geo["onehot"], self.geo["grid"], self.initial)
+        return action
+
+
+class PatchPixelWorldModelDecider(_LearnedDecider):
+    """RGB dynamics baseline; same image history, mask reader, and planner as D."""
+
+    def __init__(self, wm_path: str, encoder_path: str, device: str | torch.device = "cpu"):
+        self._setup(encoder_path, device)
+        ck = torch.load(wm_path, map_location=self.device, weights_only=False)
+        self.wm = PixelWorldModel(history=True).to(self.device).eval()
+        self.wm.load_state_dict(ck["model"])
+        self.stats = LatentMapStats(ck["latent_mean"].to(self.device), ck["latent_std"].to(self.device))
+        grid = (int(ck["patch_grid"][0]), int(ck["patch_grid"][1]))
+        patch_image = ck["patch_image"]
+        from learning.patch_world_model import patch_onehot
+        self.geo = {"layout": torch.from_numpy(latent_layout(patch_image)).to(self.device),
+                    "pixel_layout": torch.from_numpy(patch_image.astype(np.int64)).to(self.device),
+                    "onehot": torch.from_numpy(patch_onehot(patch_image, grid[0] * grid[1])).to(self.device),
+                    "grid": grid}
+        self.initial = 1.0
+        self.last_plan = None
+
+    @torch.no_grad()
+    def __call__(self, ctx: dict) -> np.ndarray:
+        raw = torch.from_numpy(np.asarray(ctx["image"]).copy()).to(self.device)
+        image = raw.permute(2, 0, 1)[None].float() / 255.0
+        z = self.stats.norm(self.enc(raw[None]))
+        if ctx["wipe_in_stain"] == 0:
+            self.initial = float(read_mask(torch.sigmoid(self.dec(self.stats.denorm(z)))).sum())
+        hist = self._history(ctx, z, self.geo["layout"], self.geo["onehot"].shape[0])
+        memory = self.wm.encode_memory(hist)
+
+        def predict(actions, mem):
+            planes = action_planes(actions, self.geo["pixel_layout"])
+            return predicted_pixel_mask(self.wm, self.enc, self.dec,
+                                        image.expand(len(actions), -1, -1, -1), planes, mem)
+
+        action, self.last_plan = plan_action(self.wm, self.dec, self.stats, z, memory,
+                                             self.geo["layout"], self.geo["onehot"],
+                                             self.geo["grid"], self.initial, predict_mask_fn=predict)
         return action
 
 

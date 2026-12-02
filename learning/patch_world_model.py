@@ -195,7 +195,7 @@ def colour_groups(n_lines: int, n_segments: int) -> list[np.ndarray]:
 @torch.no_grad()
 def plan_action(wm: SpatialWorldModel, dec, stats: LatentMapStats, z: torch.Tensor, memory: torch.Tensor | None,
                 layout: torch.Tensor, onehot: torch.Tensor, grid: tuple[int, int], initial_total: float,
-                chunk: int = 128) -> tuple[np.ndarray, dict]:
+                chunk: int = 128, predict_mask_fn=None) -> tuple[np.ndarray, dict]:
     """Best action for one state.
 
     z (1, C, S, S) normalized latent of the current image; memory (1, M, S, S) or None; layout (S, S)
@@ -217,7 +217,9 @@ def plan_action(wm: SpatialWorldModel, dec, stats: LatentMapStats, z: torch.Tens
     for i in range(0, len(actions), chunk):
         a = actions[i:i + chunk]
         mem = None if memory is None else memory.expand(len(a), -1, -1, -1)
-        masks = read_mask(predicted_mask(wm, dec, stats, z.expand(len(a), -1, -1, -1), action_planes(a, layout), mem))
+        predicted = (predicted_mask(wm, dec, stats, z.expand(len(a), -1, -1, -1), action_planes(a, layout), mem)
+                     if predict_mask_fn is None else predict_mask_fn(a, mem))
+        masks = read_mask(predicted)
         after.append(torch.einsum("bhw,khw->bk", masks, onehot))
     after = torch.cat(after).view(len(groups), g, k)                                                 # (groups, G, K)
     removed = torch.zeros(k, g, device=device)

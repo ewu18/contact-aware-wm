@@ -53,17 +53,21 @@ SPECS = {"C": None, "D": "image", "Ds": "scalar"}      # model name -> kind of h
 
 
 @torch.no_grad()
-def encode_frames(enc, images: np.ndarray, device, generator=None, stats=None, batch: int = 512) -> torch.Tensor:
+def encode_frames(enc, images: np.ndarray, device, generator=None, stats=None, batch: int = 512,
+                  return_noisy: bool = False):
     """Latent maps of the frames under one camera-noise draw; with stats, normalized and in half precision
     (converted batch by batch, so the full-precision latents of all frames never sit in memory at once)."""
-    out = []
+    out, observed = [], []
     for i in range(0, len(images), batch):
         x = torch.from_numpy(images[i:i + batch]).to(device)
         if generator is not None:
             x = add_camera_noise_torch(x, generator)
+        if return_noisy:
+            observed.append(x.cpu().numpy())
         z = enc(x)
         out.append(z if stats is None else stats.norm(z).half())
-    return torch.cat(out)
+    latents = torch.cat(out)
+    return (latents, np.concatenate(observed)) if return_noisy else latents
 
 
 def history_index(pair_episode: np.ndarray) -> np.ndarray:
@@ -118,7 +122,7 @@ class PatchPairs:
         p = torch.as_tensor(p)
         n_draws = self.z.shape[0]
         k = torch.randint(0, n_draws, (len(p),)) if draw is None else torch.full((len(p),), draw, dtype=torch.long)
-        return {"z": self.latents(k, self.pb[p]), "z_next": self.latents(k, self.pa[p]),
+        return {"draw": k, "z": self.latents(k, self.pb[p]), "z_next": self.latents(k, self.pa[p]),
                 "act": action_planes(self.action[p].to(self.device), self.layout),
                 "mask_before": self.masks[self.pb[p]].to(self.device).float() / 255.0,
                 "mask_after": self.masks[self.pa[p]].to(self.device).float() / 255.0,
@@ -151,7 +155,7 @@ def wipe_kinds(cache: dict) -> tuple[np.ndarray, np.ndarray]:
 
 
 def encode_dataset(cache: dict, enc, device, seed: int, n_draws: int, train_ep: np.ndarray,
-                   stats: LatentMapStats | None = None) -> tuple[torch.Tensor, LatentMapStats]:
+                   stats: LatentMapStats | None = None, return_noisy: bool = False):
     """Normalized half-precision latents of every frame under n_draws camera-noise draws, (draws, N, C, S, S),
     and the latent statistics (computed on a sample of training frames unless given)."""
     gen = torch.Generator(device=device).manual_seed(seed)
@@ -161,7 +165,11 @@ def encode_dataset(cache: dict, enc, device, seed: int, n_draws: int, train_ep: 
     if stats is None:
         stats = LatentMapStats(z_sample.mean(dim=(0, 2, 3)), z_sample.std(dim=(0, 2, 3)).clamp(min=1e-3))
     del z_sample
-    return torch.stack([encode_frames(enc, cache["images"], device, gen, stats) for _ in range(n_draws)]), stats
+    draws = [encode_frames(enc, cache["images"], device, gen, stats, return_noisy=return_noisy)
+             for _ in range(n_draws)]
+    if return_noisy:
+        return torch.stack([d[0] for d in draws]), stats, np.stack([d[1] for d in draws])
+    return torch.stack(draws), stats
 
 
 def saved_stats(out: str | Path, device) -> LatentMapStats | None:

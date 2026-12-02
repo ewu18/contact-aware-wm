@@ -46,6 +46,24 @@ test tables, noisy camera; the safety limit is lowered at test time without retr
 4. Open issue: the world models recognize training tables from the stain (next-frame error on the
    first wipe 0.08 on training tables, 0.18 on new ones).
 
+**Pixel-space dynamics control (fresh paired rerun, one training seed).** P predicts the next RGB
+frame; D predicts the next spatial latent map. Both use the same action-outcome memory, frozen
+stain-mask reader and planner, with about 1.7 million parameters each. On the same 200 unseen
+tables, the score was:
+
+| setting | 22 N | 16 N | 14 N |
+|---|---:|---:|---:|
+| D, fresh latent rerun | +2.020 | +1.881 | +1.579 |
+| P, RGB dynamics | +2.025 | +1.904 | +1.589 |
+| paired P - D, mean +- standard error | +0.005 +- 0.004 | +0.022 +- 0.003 | +0.010 +- 0.002 |
+
+P was comparable at 22 N and slightly better under tighter limits. Offline next-frame stain error
+was 0.045 for P and 0.047 for D on unseen validation tables. On this RTX A6000, training took
+14.9 minutes for P versus 6.8 for D; 200 closed-loop episodes took about 1.3 versus 0.5 minutes.
+Thus the evidence here supports latent dynamics as a cheaper representation, not as a higher-scoring
+one. This controls the dynamics prediction space: both models still encode history and read stains
+through the same frozen latent encoder. See [the full comparison](docs/experiment_design.md).
+
 One-dimensional task (100 test tables, 22 N): A -0.51, B +0.44, C -0.56, D +0.27 (+0.43 with the
 decoded prediction), oracle +0.88; memory is worth +0.83 to +0.95 there, where the current image
 carries no information about `tau`. With the limit lowered to 16 N / 14 N the world model's lead over
@@ -67,8 +85,25 @@ uv run python scripts/evaluate_patch.py --f-max 16 --out runs/patch_eval_fmax16
 uv run python scripts/evaluate_patch.py --f-max 14 --out runs/patch_eval_fmax14
 ```
 
-Datasets, trained models, evaluation outputs and the physics caches (`data/`, `runs/`, `cache/`) are
-not in the repository.
+To compare prediction in RGB pixel space against the spatial latent dynamics model D, train P on
+the same generated dataset and run both on the same test tables:
+
+```bash
+uv run python scripts/train_patch_pixel_world_model.py
+uv run python scripts/evaluate_patch.py --settings D P --tables 200 --out runs/patch_eval_pixel_latent
+uv run python scripts/evaluate_patch.py --settings D P --tables 200 --f-max 16 --out runs/patch_eval_pixel_latent_fmax16
+uv run python scripts/evaluate_patch.py --settings D P --tables 200 --f-max 14 --out runs/patch_eval_pixel_latent_fmax14
+```
+
+P predicts the next 128 x 128 RGB frame. D predicts the next 16 x 32 x 32 latent map. Both use
+spatial action-outcome memory, the frozen stain-mask reader, and the same planner. The history
+encoder is latent in both, so this specifically tests the dynamics prediction space.
+
+The 200 paired test-table results for the pixel comparison are committed under `results/` as
+`pixel_vs_latent_fmax22.json`, `pixel_vs_latent_fmax16.json`, and
+`pixel_vs_latent_fmax14.json`; P's validation metrics are in `pixel_offline_metrics.json`.
+Datasets, trained models, other evaluation outputs and the physics caches (`data/`, `runs/`,
+`cache/`) are not in the repository.
 
 A video of one closed-loop episode (one test table, three spills) with a trained model, rendered from
 the MuJoCo simulation with the arm moving continuously between strokes:
@@ -76,6 +111,7 @@ the MuJoCo simulation with the arm moving continuously between strokes:
 ```
 uv run --with imageio-ffmpeg python scripts/render_demo.py                 # world model D, table picked automatically
 uv run --with imageio-ffmpeg python scripts/render_demo.py --setting B --table 12 --f-max 14
+uv run --with imageio-ffmpeg python scripts/render_demo.py --setting P --table 12  # pixel world model
 ```
 
 It writes `runs/demo/demo_<setting>_table<K>.mp4`; `--with imageio-ffmpeg` supplies ffmpeg for this
@@ -147,6 +183,7 @@ print(info["removed_fraction"], info["mean_force"], info["n_strokes"])
 | `learning/patch_data.py`, `learning/patch_models.py` | Spatial task: frame cache with pixel-aligned masks, tau maps and patch layout; spatial encoder (image -> 16 x 32 x 32 latent map) and mask decoder |
 | `scripts/train_patch_encoder.py` | Spatial task: trains the encoder + decoder and checks what it reads per patch (stain amount, removed fraction) |
 | `learning/patch_world_model.py` | Spatial task: action planes, spatial memory of past wipes, world model predicting the next latent map, per-patch planner reading the predicted next frame |
+| `learning/patch_pixel_world_model.py`, `scripts/train_patch_pixel_world_model.py` | Matched RGB-to-RGB dynamics model P, trained on the same wipes as latent model D; uses the same history, frozen mask reader and planner |
 | `scripts/train_patch_world_model.py` | Spatial task: trains world models C (no history) and D (spatial memory); offline checks of next-frame prediction and of the planner against the oracle |
 | `learning/patch_policy.py`, `scripts/train_patch_policy.py` | Spatial task: Diffusion Policies A (no history) and B (spatial memory) over the 18 depths, imitating the oracle; offline check of their actions against the oracle |
 | `learning/patch_deciders.py`, `scripts/evaluate_patch.py` | Spatial task: world-model decider (images and own past actions only) and closed-loop evaluation on the test tables, with the references alongside |

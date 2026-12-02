@@ -1,0 +1,27 @@
+{
+  "validation_wipes": 2779,
+  "training_wipes": 24656,
+  "pixel_parameters": 1685155,
+  "groups": {
+    "no history (first wipe of the table)": {
+      "n": 350,
+      "pixel_error": 0.17516529116653795,
+      "no_change_error": 0.4927285304083645
+    },
+    "later wipes on the first spill": {
+      "n": 627,
+      "pixel_error": 0.026366378978322568,
+      "no_change_error": 0.4777426764091682
+    },
+    "wipes on spills 2-3": {
+      "n": 1802,
+      "pixel_error": 0.025375039810295878,
+      "no_change_error": 0.5218664527611041
+    },
+    "all": {
+      "n": 2779,
+      "pixel_error": 0.044463977425638616,
+      "no_change_error": 0.5082414507473859
+    }
+  }
+}
