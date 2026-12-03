@@ -2,6 +2,17 @@
 
 CS 2883R final project (Fall 2026) — Yanchuan Tang, Mingjun Wu.
 
+<p align="center">
+  <img src="docs/media/demo_D_table129.gif" width="720"
+       alt="Closed-loop episode of world model D with spatial memory on an unseen test table: the Franka Panda wipes three spills; beside the simulation are the overhead camera image, the 18 chosen press depths and the hidden map of the force needed (5, 10 and 15 N)">
+</p>
+<p align="center"><sub>
+  World model D with spatial memory on an unseen test table (MuJoCo, 6x speed; <a href="docs/media/demo_D_table129.mp4">MP4</a>).
+  Spill 1: the first wipe uses about the same depth everywhere, the second presses deeper only on the
+  two patches that stayed dirty. Spills 2 and 3: one wipe each, with depths that follow the hidden map
+  (bottom right, never shown to the model). Wipes per spill: 2, 1, 1.
+</sub></p>
+
 A Franka Panda wipes stains off a table under Cartesian impedance control. The commanded depth `d` of
 the tool target below the table sets the contact force. The force needed to remove the stain, the
 cleaning threshold `tau`, cannot be seen in the image: it only shows up in the outcome of a wipe. The
@@ -20,6 +31,45 @@ closed-loop evaluation:
 
 Design decisions, every evaluation round and the analysis are recorded in
 [`docs/experiment_design.md`](docs/experiment_design.md).
+
+## Overview
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="42%">
+      <img src="docs/figures/fig_a_contact.png" height="340"
+           alt="Panel a: the controller places its target a depth d below the table surface; the depth needed depends on hidden properties">
+    </td>
+    <td align="center" valign="top" width="58%">
+      <img src="docs/figures/fig_b_same_image.png" height="340"
+           alt="Panel b: two tables look identical; the same shallow wipe cleans the low-threshold table and does almost nothing on the high-threshold one">
+    </td>
+  </tr>
+  <tr>
+    <td valign="top"><sub><b>(a) Contact through impedance.</b> The controller places its target a depth
+      <code>d</code> below the surface; the deeper the target, the harder the pad presses. The depth that
+      cleans depends on hidden properties of the table. In the experiments only the threshold
+      <code>tau</code> varies; the pad stiffness is fixed.</sub></td>
+    <td valign="top"><sub><b>(b) Same image, different outcome.</b> Two tables look identical, but A has a
+      low <code>tau</code> and B a high one: the same shallow wipe cleans A and does almost nothing on B.
+      Only the outcome of a wipe tells them apart. In the spatial task, A and B are regions of one
+      table.</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/figures/fig_c_model.png" width="560"
+       alt="Panel c: the image goes through an encoder to a latent z; the world model F takes z, the action (18 depths) and the history h and predicts the next latent; a stain head reads off the predicted cleaning; the planner picks the action that maximises J, executes it, observes the next image and updates h">
+</p>
+<p align="center"><sub>
+  <b>(c) World model with history.</b> An encoder maps the image to a latent map <code>z</code>. The
+  world model <code>F</code> takes <code>z</code>, a candidate action (18 depths) and the history
+  <code>h</code>, a spatial memory of past wipes (image before, action, image after), and predicts the
+  next latent; a stain head reads off the predicted cleaning <code>c</code>. The planner scores
+  candidate actions with <code>J = cleaning - 0.05 x force</code>, executes the best one, and the new
+  image updates <code>h</code>. The baseline is a Diffusion Policy with the same encoder and memory that
+  outputs the 18 depths directly.
+</sub></p>
 
 ## Results
 
@@ -287,7 +337,7 @@ produced with MuJoCo; rerunning the 22 N evaluation with the cache reproduced th
       closed-loop evaluation, test-time objective change, key experiment (same image, different `tau`)
 - [x] Spatial task: environment, references, data, encoder, world models C / D / Ds, Diffusion
       Policies A / B, closed-loop evaluation at three safety limits
-- [ ] Pixel-space world model against the latent one
+- [x] Pixel-space world model against the latent one (same score, higher cost; see *Results*)
 - [ ] More training tables (the world models memorize training tables)
 - [ ] A variant with visible table materials and hidden thresholds is prototyped on the branch
       `table-materials` (not merged)
