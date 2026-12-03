@@ -341,3 +341,9 @@ produced with MuJoCo; rerunning the 22 N evaluation with the cache reproduced th
 - [ ] More training tables (the world models memorize training tables)
 - [ ] A variant with visible table materials and hidden thresholds is prototyped on the branch
       `table-materials` (not merged)
+
+## License
+
+The code in this repository is released under the [MIT License](LICENSE). The Franka Panda model is
+not part of the repository: `scripts/fetch_menagerie.py` downloads it from
+[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie), where it keeps its own license.
