@@ -1,0 +1,684 @@
+%% CS 2883R final project report -- ACM sigconf template (acmart).
+%% Build: pdflatex main && bibtex main && pdflatex main && pdflatex main
+\documentclass[sigconf,nonacm]{acmart}
+\settopmatter{printacmref=false,printccs=false,printfolios=true}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\captionsetup[subfigure]{font=small}
+
+\begin{document}
+
+\title{Learning Contact-Aware Visual World Models from Action Outcomes}
+\subtitle{CS 2883R Final Project Report, Fall 2026}
+
+\author{Yanchuan Tang}
+\affiliation{%
+  \institution{Harvard University}
+  \city{Cambridge}
+  \state{MA}
+  \country{USA}}
+\email{yanchuantang@g.harvard.edu}
+
+\author{Mingjun Wu}
+\affiliation{%
+  \institution{Harvard University}
+  \city{Cambridge}
+  \state{MA}
+  \country{USA}}
+\email{mingjun\_wu@g.harvard.edu}
+
+\begin{abstract}
+A robot wiping a table must press hard enough to lift the stain, and how hard depends on a cleaning
+threshold the camera cannot see. We ask whether the robot can infer this threshold from the visual
+outcomes of its own wipes, and whether a world model with a planner uses those outcomes better than a
+policy that outputs actions directly. On 200 unseen tables of a MuJoCo wiping task, memory of past
+wipes helps both a Diffusion Policy and a latent world model. At the training force limit the memory
+has to be spatial: a scalar summary of each wipe's outcome adds nothing. With the same memory the two score
+within 1\% of each other under the training objective. When the force limit is lowered at test time,
+the planner adapts without retraining and reaches 97\% of an oracle's score, 0.21 ahead of the policy.
+A pixel-space world model scores the same as the latent one at 4.7 times the compute.
+\end{abstract}
+
+\begin{teaserfigure}
+  \centering
+  \begin{subfigure}[b]{0.36\textwidth}
+    \centering
+    \includegraphics[height=1.5in]{figures/fig_same_image.png}
+    \caption{Intuition: same image, different outcome.}
+  \end{subfigure}\hspace{0.04\textwidth}
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[height=1.5in]{figures/sim_episode.png}
+    \caption{The spatial task in MuJoCo.}
+  \end{subfigure}
+  \caption{The problem. \textbf{(a)} The intuition, simplified to one threshold per table: two tables
+  look identical, but the same shallow wipe $d_1$ cleans only the one with the low threshold $\tau$;
+  the other needs a deeper second wipe. We first studied this version (App.~\ref{app:pilot}). In our
+  main task the threshold varies over the table (b), so a model must also remember \emph{where} a wipe
+  failed. \textbf{(b)} The robot sees the camera image and chooses one depth for each of 18 patches (top
+  right); the threshold map (bottom right) is never shown to a model. On its second spill the world
+  model with memory already follows the hidden map.}
+  \Description{Left: a diagram of two identical-looking stained tables; a shallow wipe removes the
+  stain on the first and leaves it on the second, which needs a deeper second wipe. Right: a frame of
+  the MuJoCo simulation with a Franka Panda wiping a stain, next to the overhead camera image, the
+  grid of chosen press depths and the hidden map of the force needed.}
+  \label{fig:task}
+\end{teaserfigure}
+
+\maketitle
+
+\section{Research Goal and Problem Statement}
+\label{sec:intro}
+
+To wipe off a stain, a robot has to move a tool over it and press hard enough for it to come off.
+Under Cartesian impedance control~\cite{hogan1985impedance} the robot sets the force through the
+depth $d$ at which it places its target below the surface. The depth that cleans depends on how
+firmly the stain sticks (its cleaning threshold $\tau$), which the camera cannot see. Two tables can look identical and need
+different depths, and the robot learns which one it faces only from what a wipe removed
+(Fig.~\ref{fig:task}a). In our task the depth needed also varies within a table (Fig.~\ref{fig:task}b).
+
+\paragraph{Why it matters} Wiping is one of many contact tasks, such as scrubbing, sanding,
+polishing or pressing a seal, in which success depends on how hard the tool presses and the force
+needed depends on properties that do not show in an image. Policies and world models learned from
+camera images are now a standard recipe for manipulation, but a model conditioned on the current
+image cannot choose the right force when the image does not determine it. Force or tactile sensing
+helps~\cite{lee2019vision}, but it adds hardware and most robot data is recorded without it. The
+result of a contact action is often visible afterwards: the stain is gone or it is not. Our
+goal is to find out whether a robot can adapt its contact actions from these \emph{visual action
+outcomes} alone, and which kind of model uses them best.
+
+\paragraph{Why it is open and what makes it hard} (i)~The task is partially observed. The right
+action depends on the history of actions and outcomes, which the current image does not show, so a
+reactive model is wrong on average however well it is trained. (ii)~The evidence is local and one-sided. A
+wipe says something about the threshold only where there was stain, and only as a bound: the stain
+came off, so the threshold lies below the applied force, or it stayed. A memory therefore has to keep
+\emph{where} each force worked. (iii)~Comparisons of world models with policies usually change the
+model and the information it receives at once, so a difference cannot be attributed to either.
+(iv)~Actions decide which evidence is collected, so models have to be compared in closed loop.
+
+\paragraph{Scope} We work in simulation with one hidden property, a cleaning threshold that varies
+over the table. Stroke paths are fixed; between wipes the robot chooses one press depth per patch of
+the table. No force signal reaches the models. A pilot with one threshold per table gave the same
+pattern of results, but there the image's spatial content played no role (App.~\ref{app:pilot}).
+
+\paragraph{Approach and findings} Comparing a world model conditioned on history with a reactive policy would change the memory and
+the model at once, so we use a $2\times2$ design (a policy or a world model with a planner, each with or without memory) to test two hypotheses:
+\begin{itemize}[leftmargin=*,topsep=2pt,itemsep=1pt]
+  \item[] \textbf{H1 (memory):} remembering what earlier wipes did gives better actions than the
+  current image alone.
+  \item[] \textbf{H2 (world model):} given the same memory, a world model with a planner uses it
+  better than a policy that outputs actions directly.
+\end{itemize}
+We also compare prediction in a latent space with prediction in pixels.
+We find that H1 holds for both families if the memory records where a wipe failed, that H2 fails under the training objective and holds once
+the force limit is lowered at test time, and that pixel prediction matches latent
+prediction at 4.7 times the compute.
+
+\section{Relationship to Prior Work}
+\label{sec:related}
+
+\paragraph{Visual world models and planning} Visual foresight~\cite{finn2017foresight} plans with
+predicted video frames; PlaNet~\cite{hafner2019planet} and Dreamer~\cite{hafner2020dreamer} learn
+latent dynamics from images and plan or learn behaviours inside them; DINO-WM~\cite{zhou2024dinowm}
+predicts in the feature space of a pre-trained encoder and plans towards goals given at test time.
+These models carry a state forward from past observations, but they are rarely evaluated on what
+that memory contributes when the physical property that decides the outcome is invisible. Our
+world model receives an explicit spatial memory of past action-outcome pairs, and the $2\times2$
+design separates its effect from that of planning. Section~\ref{sec:pixel} compares latent and
+pixel prediction in our task.
+
+\paragraph{Policies} Diffusion Policy~\cite{chi2023diffusion} is our model-free baseline. It
+normally conditions on a short window of recent observations; we give it the same encoder and the
+same kind of memory as the world model, so that H2 compares the two families on equal information.
+
+\paragraph{Inferring hidden physical properties} Rapid motor adaptation~\cite{kumar2021rma} and
+online system identification~\cite{yu2017uposi} also infer hidden physical parameters, or an encoding of them, from recent
+history, but supervise this inference with the true parameters, which are available in simulation. Our
+world model never sees the thresholds: its memory is trained only by predicting the next frame.
+DensePhysNet~\cite{xu2019densephysnet} learns dense representations of physical properties from the
+visual results of interactions, and interactive perception~\cite{bohg2017interactive} treats action
+as a way to reveal what passive sensing cannot. We follow this line and ask how such evidence should be stored
+and used for control.
+
+\paragraph{Contact-rich manipulation and wiping} Contact tasks are commonly solved with force
+feedback, for example by fusing vision with force-torque signals~\cite{lee2019vision}. Work on table
+wiping~\cite{lew2023wiping} learns where to wipe from images; we fix the strokes and study how hard
+to press when the camera is the only sensor.
+
+\paragraph{Our position} In our setting the property that decides the outcome is never visible, and
+the models get neither a force signal nor the true parameters. The world model and the policy receive
+the same kind of memory, so the effects of memory and of planning can be measured separately.
+
+\section{Method}
+\label{sec:method}
+
+\subsection{Task}
+\label{sec:task}
+
+A Franka Panda from MuJoCo Menagerie~\cite{zakka2022menagerie} wipes with a sponge pad in
+MuJoCo~\cite{todorov2012mujoco}; each centimetre of target depth adds about 7.5\,N of force. A table
+is split into two or three regions, each with a hidden threshold $\tau\sim\mathcal{U}(4,16)$\,N. One
+stroke removes a share $\sigma\big((\bar F-\tau)/1\,\mathrm{N}\big)$ of the stain under the pad,
+where $\sigma$ is the logistic function and $\bar F$ the mean contact force while the pad slides
+over that spot, so below the threshold
+almost nothing comes off (App.~\ref{app:env}).
+
+The workspace has $6\times3=18$ patches. An action is one press depth per patch on a 0.05\,cm grid
+($d=0$ skips the patch), and each patch gets its own stroke. An episode is one table with three
+spills in a row on the same hidden map, so what the robot learns on one spill carries over to the
+next (Fig.~\ref{fig:task}b). A spill gets at most four wipes and ends when less than 10\% is left.
+The score is the cleaned share summed over the three spills minus $\lambda=0.05$ per newton of total
+force (App.~\ref{app:env}), with a maximum of 3, and a safety limit $F_{\max}=22$\,N rules out the deepest depths. The
+models see only noisy $128\times128$ RGB images from an overhead camera and their own past actions.
+For scale, an oracle that knows the threshold map scores $+2.111$, and the best single depth on every
+stained patch (2.30\,cm, picked on the test tables) scores $+1.636$.
+
+\subsection{Models}
+\label{sec:models}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.74\columnwidth]{figures/fig_model.png}
+  \caption{World model with memory (D). The planner scores candidate actions with
+  $J=\hat c-\lambda\cdot\text{force}$, executes the best one and adds the new image to the history
+  $h$. The Diffusion Policy (B) uses the same encoder and memory and outputs the 18 depths directly.}
+  \Description{Block diagram: the image is encoded to a latent map; the world model takes the
+  latent, a candidate action of 18 depths and the history of past actions and image changes, and
+  predicts the next latent; a stain head reads the predicted cleaning; the planner picks the best
+  action, executes it, observes the next image and updates the history.}
+  \label{fig:model}
+\end{figure}
+
+All models share a convolutional encoder $E_\theta$ that maps an image $I_t$ to a $16\times32\times32$
+latent map $z_t$. It is trained first with a stain-mask decoder (the stain head) and then frozen.
+
+\paragraph{Spatial memory} For each past wipe on the table, a convolutional network maps the latents
+before and after it (the change $\Delta I$) and its action $A$, drawn as depth planes on the latent
+grid, to an evidence map. A small U-Net turns the mean and maximum over past wipes into a
+$32\times32$ memory map $h_t$ of where each depth did or did not clean. Each model trains its own copy.
+
+\paragraph{World model and planner (C, D)} $F_\phi$ predicts the next latent map $\hat z_{t+1}$ from
+$z_t$, the action $A_t$ and, for D, the memory $h_t$ (Fig.~\ref{fig:model}); the stain head turns
+$\hat z_{t+1}$ into a stain mask, from which the planner reads each patch's predicted removed share
+$\hat c$. $F_\phi$ is trained on all logged wipes with a mask loss and a small latent
+loss. The planner predicts the outcome of every safe depth on every patch (228 predictions per wipe),
+keeps for each patch the depth with the largest $J$ ($\hat c$ minus the force cost), and skips
+a patch when no depth gains anything. Force follows from depth through the known stiffness, so a
+lower $F_{\max}$ only removes candidates and needs no retraining.
+
+\paragraph{Diffusion Policy (A, B)} The policy gets the same latent map and, for B, the same kind of
+memory. A transformer over the 18 patch tokens denoises the 18 depths (DDPM~\cite{ho2020ddpm}, 50
+steps). It imitates the oracle's action at every logged state, a label the world model never
+receives. At a lower $F_{\max}$ its depths are clipped to the deepest safe one.
+
+
+\subsection{Training, Evaluation and Expected Results}
+
+We generate 4{,}000 episodes with scripted depth schedules, split by table into 3{,}600 for training
+and 400 for validation, and train each model once for 20 epochs. Every model runs closed loop on the
+same 200 unseen test tables and spills; we report paired differences over tables $\pm$ one standard
+error. We expected H1 to hold for both families, because without memory every new spill starts from
+no knowledge of the table. H2 should hold as well, we thought, because the planner can test many
+candidate depths against a predicted outcome while the policy has to commit to one. If the memory
+uses the images spatially, a memory reduced to one number per wipe should do clearly worse, and we test
+this with an ablation (Ds).
+
+\section{Experimental Results}
+\label{sec:results}
+
+\subsection{Memory Helps Both Families, if It Is Spatial (H1)}
+
+\begin{table}[t]
+  \caption{Episode score at the training limit (22\,N) on 200 unseen tables (maximum 3), and the
+  paired gain over the same family without memory $\pm$ standard error.}
+  \label{tab:memory}
+  \small
+  \begin{tabular}{@{}llcc@{}}
+    \toprule
+    & Setting & Score & Gain from memory \\
+    \midrule
+    A & Diffusion Policy & $+1.792$ & \\
+    B & \quad + spatial memory & $+2.004$ & $+0.212\pm0.016$ \\
+    \midrule
+    C & World model + planner & $+1.915$ & \\
+    Ds & \quad + scalar memory (ablation) & $+1.908$ & $-0.006\pm0.007$ \\
+    D & \quad + spatial memory & $+2.022$ & $+0.108\pm0.006$ \\
+    \midrule
+    & Oracle (knows the map) & $+2.111$ & \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Memory adds 0.21 to the policy and 0.11 to the world model (Table~\ref{tab:memory}). The gain comes
+after the first spill (Fig.~\ref{fig:spill}): on the first spill C and D need the same number of
+wipes (1.27 and 1.28); on the second and third D needs 1.06 and 1.02 against 1.32 and 1.24 for C,
+because it reuses the map it learned on the first spill. The policy with memory (B) shows the same
+drop. The predictions show the same thing offline (Fig.~\ref{fig:pred}): on unseen tables, once there
+is history, D's predicted next frame misses the stain left on a patch by 0.028 of the stain before the
+wipe, against about 0.1 for C and about 0.5 for predicting no change.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\columnwidth]{figures/fig_per_spill.pdf}
+  \caption{Memory acts from the second spill on: mean wipes per spill, by the spill's position on
+  its table (200 unseen tables, 22\,N; standard errors $\le0.07$). WM: world model with planner.}
+  \Description{Line chart of wipes per spill for the first, second and third spill on a table. The
+  world model and the policy with spatial memory fall from about 1.3 to 1.4 wipes on the first spill
+  to about 1.0 on the third; the models without memory and with scalar memory stay between 1.2 and
+  1.6.}
+  \label{fig:spill}
+\end{figure}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=5.205in]{figures/fig_prediction.png}
+  \caption{What the world models predict on two unseen tables (second wipe on each). Columns:
+  camera image; hidden thresholds (4 to 16\,N, lighter is higher); action (0 to 3\,cm, lighter is
+  deeper, black skips the patch); true stain mask after the wipe (black is stain); masks predicted by
+  D, Ds and C. \textbf{(a)}~The strokes remove all the stain under them; all three models predict
+  this. \textbf{(b)}~Shallow strokes near the threshold remove a different share on each patch,
+  set by the hidden thresholds. Bottom row: per-pixel error of each prediction in (b). D, whose memory
+  keeps where the earlier wipe cleaned, has about half the error of Ds and C.}
+  \Description{Two rows of seven small images each: the camera image of a stained table, the hidden
+  threshold map, the chosen depths per patch, the true stain mask after the wipe, and the masks
+  predicted by the world model with spatial memory, with scalar memory and without memory. A third
+  row shows the error of the three predictions for the second example; the model with spatial memory
+  has the lightest error map.}
+  \label{fig:pred}
+\end{figure*}
+
+In the ablation Ds the memory receives only each
+past wipe's depths and one removed fraction read from the images, and the score falls to that of no
+memory ($-0.006\pm0.007$); the spatial memory is worth $0.114\pm0.006$ more than the scalar one. The
+thresholds vary across the table, so the memory has to show where the stain resisted, and only the
+images carry that information.
+
+\subsection{World Model versus Policy, Both with Memory (H2)}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\columnwidth]{figures/fig_force_limit.pdf}
+  \caption{Lowering the force limit at test time, without retraining: mean score on 200 unseen
+  tables. WM: world model with planner; solid lines and filled markers: with spatial memory.}
+  \Description{Line chart of episode score against the force limit at test time (22, 16 and 14
+  newtons) for the oracle, the world model with and without memory and the Diffusion Policy with and
+  without memory. All scores fall as the limit is lowered; the world model with memory falls least
+  and stays close to the oracle.}
+  \label{fig:limit}
+\end{figure}
+
+At the training limit the world model leads the policy by $0.018\pm0.005$, under 1\% of the score, so
+H2 does not hold under the training objective. With the same memory, imitating the oracle is easy:
+on validation states the policy's depths are 0.10\,cm from the oracle's on average, the planner's
+0.09 to 0.10\,cm.
+
+Lowering the force limit at test time, without retraining, widens the gap to $0.037\pm0.006$ at
+16\,N and $0.207\pm0.022$ at 14\,N (Fig.~\ref{fig:limit}). At 14\,N some regions can no longer be
+cleaned within the limit. The planner predicts this and gives up on them (1.35 wipes per spill,
+13.1\,N of total force, 97\% of the oracle's score), while the policy keeps wiping them at the clipped depth (2.24
+wipes per spill, all four wipes in 31\% of spills, 21.6\,N). The setup favours the planner, which is
+told the new limit while the policy is only clipped to it; we did not test a policy that takes the
+limit as an input. Memory is still worth 0.19 to the world model at 14\,N, so this adaptation needs
+both the planner and the memory.
+
+\subsection{Latent versus Pixel Prediction}
+\label{sec:pixel}
+
+A pixel world model P predicts the next $3\times128\times128$ RGB image instead of the next latent
+map. It has about as many parameters as D (1.69\,M against 1.73\,M) and the same memory, data,
+planner and frozen stain head. We retrained D and evaluated both on the same 200 tables
+(Table~\ref{tab:pixel}).
+
+\begin{table}[t]
+  \caption{Latent (D, retrained) against pixel (P) world model on 200 unseen tables. GFLOPs: one
+  candidate's prediction and stain read (228 candidates per wipe). Training on one RTX A6000.}
+  \label{tab:pixel}
+  \small
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    & Latent (D) & Pixel (P) & Pixel vs.\ latent \\
+    \midrule
+    Score, 22\,N (training) & $+2.020$ & $+2.025$ & $+0.005\pm0.004$ \\
+    Score, 16\,N & $+1.881$ & $+1.904$ & $+0.022\pm0.003$ \\
+    Score, 14\,N & $+1.579$ & $+1.589$ & $+0.010\pm0.002$ \\
+    GFLOPs per candidate & 0.79 & 3.67 & $4.7\times$ \\
+    Training time & 6.8\,min & 14.9\,min & $2.2\times$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The largest gap, 0.022 at 16\,N, is close to the 0.016 by which retraining alone moved D's score
+(Tables~\ref{tab:memory}, \ref{tab:pixel} and~\ref{tab:full}), so with one seed per model we call the
+scores a tie. P's convolutions run on $128\times128$ maps instead of $32\times32$, which costs 4.7
+times the FLOPs per candidate and 2.2 times the training time. P still encodes its history and reads
+the stain through the latent encoder, so the comparison covers the prediction space only.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+A robot can adapt its contact actions from the visual outcomes of its own wipes if it remembers
+where each depth failed. Under the training objective a policy with that memory does almost as well
+as a world model; when the objective changes at test time, only the world model re-plans. Latent
+prediction matches pixel prediction at about a fifth of the compute.
+
+\paragraph{Limitations} The world models partly memorise the 3{,}600 training tables: on the first
+wipe of a table their prediction error is 0.08 on training tables and 0.18 on unseen ones
+(App.~\ref{app:results}). Every model was trained once, so gaps below about 0.02 are ties. The H2
+comparison is uneven in both directions, since the policy learns from oracle actions and only the
+planner is told a new limit. The physics is a threshold rule in which only the thresholds vary, the
+planner looks one wipe ahead, the camera noise is simple, and everything runs in simulation.
+
+\paragraph{Future work} The first steps are more training tables, several seeds, and a policy
+that takes the force limit as an input, to make the H2 comparison even. A planner that looks
+several wipes ahead could choose a cheap probing wipe for the information it gives. The force could
+also be adapted during a stroke, and more than one property hidden. The approach still has to be
+tested on a real arm, where lighting and wear will blur the outcome signal.
+
+\paragraph{Broader impact} If visual outcomes are enough to adapt contact, camera-only robots could do
+cleaning and finishing tasks that now need force sensing. Our evidence is from simulation with a
+hand-written removal rule and supports no claim about safety on real hardware.
+
+\clearpage
+\section*{Author Contributions}
+
+We developed the research question, designed the experiments, analysed the results and wrote this
+report together. M.W.\ built the simulation environment and the evaluation pipeline, trained the
+shared encoder and the world models, and ran the main $2\times2$ comparison under all three force
+limits. Y.T.\ trained the Diffusion Policies, designed the physics cache, and ran the scalar-memory
+ablation and the pixel-space world model comparison.
+
+\section*{AI Usage Acknowledgement}
+
+We used Claude to generate and debug code from our own design specifications: the MuJoCo simulation
+environment, the Diffusion Policy and world model architectures, the spatial memory and the
+closed-loop evaluation pipeline. It also helped us refactor code and troubleshoot the training and
+ablation runs. We used ChatGPT to explain technical concepts, to visualise model predictions and
+experimental results, and to refine the report's technical presentation. We formulated the research
+hypotheses, designed the experiments, validated the implementations and interpreted the findings
+ourselves.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{refs}
+
+\appendix
+
+\begin{table*}[t]
+  \caption{Episode score on the same 200 unseen tables (maximum 3) and paired differences $\pm$
+  standard error. Models were trained once at 22\,N. At 16 and 14\,N the best single depth is the
+  deepest safe one.}
+  \label{tab:full}
+  \small
+  \begin{tabular}{@{}llccc@{}}
+    \toprule
+    & & 22\,N (training) & 16\,N & 14\,N \\
+    \midrule
+    A & Diffusion Policy & $+1.792$ & $+1.674$ & $+1.247$ \\
+    B & Diffusion Policy + spatial memory & $+2.004$ & $+1.860$ & $+1.380$ \\
+    C & World model + planner & $+1.915$ & $+1.799$ & $+1.398$ \\
+    D & World model + spatial memory + planner & $+2.022$ & $+1.897$ & $+1.587$ \\
+    Ds & World model + scalar memory + planner & $+1.908$ & $+1.810$ & $+1.485$ \\
+    \midrule
+    A & Diffusion Policy, median of 8 samples & $+1.808$ & $+1.715$ & $+1.319$ \\
+    B & Diffusion Policy + spatial memory, median of 8 samples & $+2.010$ & $+1.866$ & $+1.398$ \\
+    \midrule
+    & Oracle (knows the threshold map) & $+2.111$ & $+1.955$ & $+1.630$ \\
+    & Oracle with the 95\% rule & $+1.879$ & $+1.554$ & $+0.809$ \\
+    & Best single depth on stained patches & $+1.636$ & $+1.437$ & $+0.761$ \\
+    & Deepest safe depth on stained patches & $+1.400$ & $+1.437$ & $+0.761$ \\
+    & Probe and deepen, with per-patch memory & $+1.489$ & $+1.263$ & $+0.671$ \\
+    & Probe and deepen & $+1.152$ & $+1.036$ & $+0.570$ \\
+    & Deepest safe depth on every patch (no vision) & $-0.167$ & $-0.302$ & $-1.756$ \\
+    \midrule
+    B $-$ A & memory, policy & $+0.212\pm0.016$ & $+0.186\pm0.014$ & $+0.133\pm0.009$ \\
+    D $-$ C & memory, world model & $+0.108\pm0.006$ & $+0.099\pm0.006$ & $+0.189\pm0.017$ \\
+    D $-$ B & world model vs.\ policy, both with memory & $+0.018\pm0.005$ & $+0.037\pm0.006$ & $+0.207\pm0.022$ \\
+    D $-$ B & same, policy with the median of 8 samples & $+0.012\pm0.005$ & $+0.031\pm0.005$ & $+0.189\pm0.022$ \\
+    C $-$ A & world model vs.\ policy, both without memory & $+0.123\pm0.015$ & $+0.124\pm0.015$ & $+0.151\pm0.014$ \\
+    Ds $-$ C & scalar memory vs.\ none & $-0.006\pm0.007$ & $+0.012\pm0.007$ & $+0.087\pm0.016$ \\
+    D $-$ Ds & spatial vs.\ scalar memory & $+0.114\pm0.006$ & $+0.087\pm0.005$ & $+0.102\pm0.007$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+  \caption{Behaviour behind the scores, on the same 200 unseen tables. W: wipes per spill. C: share
+  of a spill that is cleaned. F: total force per episode (N). 4W: share of spills that used all four
+  wipes (\%).}
+  \label{tab:behaviour}
+  \small
+  \begin{tabular}{@{}llcccccccccccc@{}}
+    \toprule
+    & & \multicolumn{4}{c}{22\,N (training)} & \multicolumn{4}{c}{16\,N} & \multicolumn{4}{c}{14\,N} \\
+    \cmidrule(lr){3-6}\cmidrule(lr){7-10}\cmidrule(l){11-14}
+    & & W & C & F & 4W & W & C & F & 4W & W & C & F & 4W \\
+    \midrule
+    A & Diffusion Policy & 1.58 & 0.92 & 19.5 & 4 & 1.80 & 0.89 & 20.0 & 13 & 2.39 & 0.81 & 23.8 & 36 \\
+    B & Diffusion Policy + spatial memory & 1.19 & 0.95 & 16.8 & 0 & 1.47 & 0.91 & 17.1 & 4 & 2.24 & 0.82 & 21.6 & 31 \\
+    C & World model + planner & 1.28 & 0.94 & 17.9 & 2 & 1.65 & 0.90 & 18.3 & 10 & 2.27 & 0.79 & 19.6 & 33 \\
+    Ds & World model + scalar memory & 1.44 & 0.93 & 17.4 & 3 & 1.74 & 0.89 & 17.1 & 12 & 2.20 & 0.76 & 15.8 & 28 \\
+    D & World model + spatial memory & 1.12 & 0.95 & 16.4 & 2 & 1.41 & 0.89 & 15.4 & 10 & 1.35 & 0.75 & 13.1 & 5 \\
+    & Oracle (knows the map) & 1.00 & 0.96 & 15.6 & 0 & 1.13 & 0.90 & 14.7 & 0 & 1.21 & 0.74 & 11.9 & 0 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\section{Environment and Training}
+\label{app:env}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.92\columnwidth]{figures/fig_removal.pdf}
+  \caption{The removal rule: share of the stain removed by one stroke against the mean contact
+  force, for four thresholds $\tau$. A stroke 3\,N below the threshold removes about 5\%, one 3\,N
+  above about 95\%.}
+  \Description{Four sigmoid curves of the removed share against mean contact force, centred at
+  thresholds of 4, 8, 12 and 16 newtons, with a dashed line at the 22 newton limit.}
+  \label{fig:removal}
+\end{figure}
+
+The impedance controller has vertical stiffness 1000\,N/m and the sponge pad 3000\,N/m, giving
+750\,N/m in series, so a 3\,cm depth presses with 22.5\,N. Each patch is wiped by its own stroke from
+the same start state. The camera sits 0.9\,m above the workspace (about 3.1\,mm per pixel); observed
+images get Gaussian pixel noise of 3 grey levels and 1\% exposure jitter, in training and in
+evaluation. A stroke's physics depends only on its patch and depth, so we simulate $18\times301$
+strokes once and interpolate; on the planning grid this cache matches MuJoCo exactly and takes 4\,ms
+per wipe instead of 9\,s.
+
+\paragraph{Force, safety and the oracle} The force of a wipe is the sum of its strokes' mean contact
+forces while sliding, divided by the number of patches (18); the total force of an episode, which
+the score charges for, sums this over its wipes. A depth is safe if its nominal force plus a
+calibrated margin of 0.75\,N for the 0.5\,s peak stays within $F_{\max}$; at 22\,N this leaves 57 of
+the grid's depths, up to 2.85\,cm. The oracle knows the threshold map and picks, for every patch, the
+safe depth that maximises the true removed share minus the force cost, or skips the patch if no depth
+gains anything. Its actions are also the labels the policies imitate.
+
+\paragraph{Planning} The planner evaluates the patches in four groups in which no two patches are
+neighbours, so one predicted frame gives the outcome of one depth on every patch of a group:
+$4\times57=228$ predicted frames per wipe at 22\,N.
+
+All models use AdamW with a one-cycle schedule, weight decay $10^{-4}$, 20 epochs and seed 0, with
+learning rate $10^{-3}$ for the encoder and world models and $5\times10^{-4}$ for the policies. The
+depth schedules are probe-and-deepen (40\%), random subsets at random depths (30\%), one uniform
+depth (15\%) and near-oracle (15\%); near-oracle episodes are left out of training, which leaves
+24{,}656 wipes for the world models. The memory module has 1.05\,M parameters. FLOPs were counted
+with PyTorch's \texttt{FlopCounterMode} for one candidate: the dynamics step plus reading the stain.
+The models of the main comparison were trained on a laptop RTX 5060 (about 8\,min for the encoder,
+8 for C, 28 for D, 10 for Ds, 5 for A and 27 for B); the pixel comparison of
+Section~\ref{sec:pixel}, including its retrained D, ran on an RTX A6000.
+
+\section{Full Results}
+\label{app:results}
+
+\paragraph{References without learning} Table~\ref{tab:full} also lists rules that need no learned
+model. \emph{Probe and deepen} wipes every stained patch at 1.5\,cm and goes 0.5\,cm deeper each time
+stain is left on it; with memory, a patch starts later spills at the depth it ended the previous one
+on. The \emph{95\% oracle} knows the map and uses the smallest safe depth that removes 95\% of each
+patch's stain, whatever the force costs. All of these stay well below the learned models with memory,
+and pressing the deepest safe depth on every patch without looking scores below zero. Taking the
+per-patch median of 8 policy samples instead of one sample changes the policies' scores by at most
+0.07 and leaves the comparison with the world model as it is.
+
+\paragraph{Behaviour} At 14\,N the world model with memory (D) cleans about as much as the oracle
+(0.75 against 0.74 of a spill) with 13.1\,N in total (Table~\ref{tab:behaviour}). The policy with memory (B) and the models without spatial memory (C, Ds) clean slightly more
+(0.76 to 0.82), but spend 15.8 to 21.6\,N and use all four wipes on about a third of the spills: they
+keep wiping regions that can no longer be cleaned within the limit.
+
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=0.92\columnwidth]{figures/fig_scatter.pdf}
+  \caption{Score of the world model with memory (D) against the policy with memory (B) on each of the
+  200 test tables. The line marks equal scores.}
+  \Description{Two scatter plots of the score of D against the score of B, one dot per test table.
+  At 22 newtons the dots lie on the diagonal. At 14 newtons many dots lie above it, most of all at
+  low scores.}
+  \label{fig:scatter}
+\end{figure}
+
+\paragraph{Where the gap at 14\,N comes from} Fig.~\ref{fig:scatter} compares D and B table by table.
+At 22\,N the two are within 0.1 of each other on 170 of the 200 tables. At 14\,N D is ahead by more
+than 0.1 on 85 tables and by more than 0.5 on 32, and B is ahead by more than 0.1 on none: the mean
+gap comes from the tables on which the policy scores low, not from a small gain everywhere.
+
+\paragraph{Memorised tables} At 14\,N the scalar memory does help ($+0.087$), though about half as
+much as the spatial one ($+0.189$). The first-wipe prediction error, before any outcome is seen, is
+0.184, 0.183 and 0.188 for C, D and Ds on unseen tables and 0.082, 0.079 and 0.083 on training
+tables: the models recognise a training table from its stain and recall its map. With history the gap
+for D is small (0.028 against 0.018 to 0.023).
+
+\paragraph{Latent and pixel prediction, offline} The two world models of Section~\ref{sec:pixel}
+also predict equally well offline (Table~\ref{tab:pixeloffline}): both are far better than
+predicting no change once there is history, and both show the same first-wipe error.
+
+\begin{table}[!htb]
+  \caption{Next-frame error on unseen validation tables (training schedules): absolute error of the
+  predicted stain left, summed over patches and divided by the stain before the wipe.}
+  \label{tab:pixeloffline}
+  \small
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    & Latent (D) & Pixel (P) & No change \\
+    \midrule
+    First wipe of the table (350 wipes) & 0.180 & 0.175 & 0.493 \\
+    Later wipes, first spill (627) & 0.028 & 0.026 & 0.478 \\
+    Wipes on spills 2 and 3 (1{,}802) & 0.028 & 0.025 & 0.522 \\
+    All 2{,}779 wipes & 0.047 & 0.044 & 0.508 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{One-Threshold Pilot}
+\label{app:pilot}
+
+Before the spatial task we studied the simpler setting of Fig.~\ref{fig:task}a. Each table has one
+hidden threshold $\tau\sim\mathcal{U}(4,16)$\,N, an action is one press depth for a zig-zag wipe over
+the whole stain, and an episode is three stains in a row on the same table, each wiped at most three
+times until less than 10\% is left. The score is defined as in the main task but is not on the same
+scale. The $2\times2$ design was the same. A and B are Diffusion Policies (an MLP denoiser over the
+depth) trained on the depths of a 95\% oracle; C and D are latent world models with a planner. D reads
+the outcome of a candidate depth from a head that predicts the depth the wipe needs, or, in the
+variant D-dec, from the decoded predicted frame; one round of on-policy data aggregation was needed to
+make its planner reliable. All results are on 100 unseen tables with the same camera noise
+(Table~\ref{tab:pilot}).
+
+\begin{table}[!htb]
+  \caption{One-threshold pilot: episode score on 100 unseen tables (not on the scale of the main
+  task). Mean of 16: the mean of 16 policy samples per decision. Empty cells were not evaluated.}
+  \label{tab:pilot}
+  \small
+  \begin{tabular}{@{}llccc@{}}
+    \toprule
+    & & 22\,N & 16\,N & 14\,N \\
+    \midrule
+    A & Diffusion Policy & $-0.51$ & & \\
+    & \quad mean of 16 & $-0.70$ & & \\
+    B & Diffusion Policy + memory & $+0.44$ & $-0.26$ & $-1.05$ \\
+    & \quad mean of 16 & $+0.48$ & $-0.28$ & $-1.03$ \\
+    C & World model + planner & $-0.56$ & & \\
+    D & World model + memory & $+0.27$ & $-0.26$ & $-0.41$ \\
+    D-dec & \quad reads the decoded frame & $+0.43$ & $-0.05$ & $-0.27$ \\
+    \midrule
+    & Oracle, 95\% rule (policy labels) & $+0.88$ & $-0.03$ & $-0.93$ \\
+    & Oracle, best $J$ under the limit & & $+0.58$ & $+0.33$ \\
+    & Bayes-greedy (exact model) & $+0.37$ & $+0.26$ & $+0.08$ \\
+    & Probe and deepen & $+0.06$ & & \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=0.92\columnwidth]{figures/fig_pilot_d2.pdf}
+  \caption{One-threshold pilot: depth chosen for the second wipe after a first wipe at 1\,cm, against
+  the table's hidden threshold (mean over 20 stains, standard error at most 0.04\,cm).}
+  \Description{Line chart of the depth of the second wipe against the hidden threshold from 10 to 16
+  newtons. The world model and the policy with memory rise with the threshold close to the oracle;
+  the world model without memory stays at 1.95 centimetres; the Bayes-greedy reference levels off at
+  2.3 centimetres.}
+  \label{fig:pilotd2}
+\end{figure}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=5.265in]{figures/fig_prediction_all.png}
+  \caption{All six example wipes of our offline check of the world models on unseen validation
+  tables; rows a and e are the two shown in Fig.~\ref{fig:pred}. ``Wipe $k$'' is the wipe's number on
+  its table, so the memory holds $k-1$ earlier wipes. Columns and colours as in
+  Fig.~\ref{fig:pred}. In rows b, d and f the wipe removes nearly all that was left, and the models
+  differ only in faint residues.}
+  \Description{Six rows of seven small images each, in the layout of the earlier prediction figure:
+  camera image, hidden threshold map, action, true stain mask after the wipe and the masks predicted
+  by the three world models, for six example wipes.}
+  \label{fig:predall}
+\end{figure*}
+
+Fig.~\ref{fig:pilotd2} shows the inference directly. After a first wipe at 1\,cm, the models with
+memory choose a second depth that rises with the hidden threshold and stays within 0.06\,cm of the
+oracle's up to 14\,N, while C, without memory, repeats 1.95\,cm on every table. Above about 13\,N
+the first wipe removes less than 0.5\% of the stain; that the learned models still tell these
+thresholds apart, where Bayes-greedy levels off, relies on our simple camera noise and would
+probably not survive a real camera.
+
+The pattern matches the spatial task. Memory helps both families, by more than there (B $-$ A
+$+0.95\pm0.10$, D $-$ C $+0.83\pm0.15$). With memory and the training limit the policy does as well
+as or better than the world model (D-dec $-$ B, mean of 16: $-0.05\pm0.04$; D $-$ B, mean of 16:
+$-0.22\pm0.05$). Lowering the limit turns this around: D-dec leads B (mean of 16) by $+0.22\pm0.06$ at
+16\,N and by about 0.76 at 14\,N (change from 22\,N: $+0.81\pm0.14$), because the world models stop
+wiping tables that can no longer be cleaned while the policy keeps wiping them at the limit.
+Bayes-greedy, a planner with the exact removal model that updates a belief over $\tau$, shows how much
+of this gain a perfect model would get: the learned world models realise about 40\% of it at 16\,N and
+two thirds at 14\,N. In this task, however, a model needs only one number per wipe from the image, the
+removed fraction, so the image's spatial content plays no role. The spatial task was designed to test
+that part.
+
+\section{Further Predictions}
+\label{app:pred}
+
+Fig.~\ref{fig:predall} shows all six examples of the check from which Fig.~\ref{fig:pred} was
+taken. The error row of Fig.~\ref{fig:pred} is the absolute difference between a predicted and the true
+mask, read back from the grey levels of these panels; it is an illustration, and the quantitative
+errors are those of Section~\ref{sec:results} and Table~\ref{tab:pixeloffline}.
+
+\section{Supplementary Video}
+\label{app:video}
+
+The video submitted with this report shows one closed-loop episode of the world model with spatial
+memory (D) on an unseen test table, simulated in MuJoCo and played at six times the speed;
+Fig.~\ref{fig:task}b is a frame of it. Beside the simulation it shows the overhead camera image the
+model sees, the 18 depths it chooses for each wipe, and the hidden threshold map, which the model
+never sees. On the first spill the first wipe uses about the same depth everywhere and the second
+presses deeper only on the two patches that stayed dirty. On the second and third spills one wipe
+each is enough, with depths that follow the hidden map.
+
+\section{Changes from the Proposal}
+\label{app:changes}
+
+We used MuJoCo instead of Isaac Sim and Isaac Lab, because the impedance controller, contact model
+and physics cache could be built and checked there within the project. The action became one depth
+per patch for fixed strokes instead of a path and a depth, and the objective dropped the motion cost.
+Following the feedback, we narrowed the claim to the two hypotheses, separated memory from the world
+model with the $2\times2$ design, and added the pixel comparison. Inverse-dynamics
+regularisation~\cite{ivashkov2026smwm} and broader generalisation (new appearances and threshold
+ranges) were not done. The one-threshold pilot of App.~\ref{app:pilot} came first.
+
+\end{document}
