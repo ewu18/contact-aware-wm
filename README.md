@@ -2,6 +2,9 @@
 
 CS 2883R final project (Fall 2026) — Yanchuan Tang, Mingjun Wu.
 
+**Final report:** [CS2883R_Final_Report.pdf](docs/report/CS2883R_Final_Report.pdf) (ACM format;
+LaTeX source in [`docs/report/source`](docs/report/source)).
+
 <p align="center">
   <img src="docs/media/demo_D_table129.gif" width="720"
        alt="Closed-loop episode of world model D with spatial memory on an unseen test table: the Franka Panda wipes three spills; beside the simulation are the overhead camera image, the 18 chosen press depths and the hidden map of the force needed (5, 10 and 15 N)">
@@ -108,7 +111,7 @@ tables, the score was:
 | paired P - D, mean +- standard error | +0.005 +- 0.004 | +0.022 +- 0.003 | +0.010 +- 0.002 |
 
 P was comparable at 22 N and slightly better under tighter limits. Offline next-frame stain error
-was 0.045 for P and 0.047 for D on unseen validation tables. On this RTX A6000, training took
+was 0.044 for P and 0.047 for D on unseen validation tables. On this RTX A6000, training took
 14.9 minutes for P versus 6.8 for D; 200 closed-loop episodes took about 1.3 versus 0.5 minutes.
 Thus the evidence here supports latent dynamics as a cheaper representation, not as a higher-scoring
 one. This controls the dynamics prediction space: both models still encode history and read stains
@@ -338,6 +341,7 @@ produced with MuJoCo; rerunning the 22 N evaluation with the cache reproduced th
 - [x] Spatial task: environment, references, data, encoder, world models C / D / Ds, Diffusion
       Policies A / B, closed-loop evaluation at three safety limits
 - [x] Pixel-space world model against the latent one (same score, higher cost; see *Results*)
+- [x] Final report ([PDF](docs/report/CS2883R_Final_Report.pdf))
 - [ ] More training tables (the world models memorize training tables)
 - [ ] A variant with visible table materials and hidden thresholds is prototyped on the branch
       `table-materials` (not merged)
